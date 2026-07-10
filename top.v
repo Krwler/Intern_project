@@ -6,8 +6,6 @@ module top(
 
 // ============================================================
 // Power-on reset
-// No external rst_n is used.
-// The board RESET_FPGA signal is not used as a normal logic reset.
 // ============================================================
 
 reg [15:0] por_cnt = 16'd0;
@@ -75,9 +73,11 @@ wire [7:0] frame_len;
 wire       frame_overflow;
 wire       frame_busy;
 
-wire frame_byte_ready;
+wire       frame_byte_ready;
+wire       tx_accept;
 
-assign frame_byte_ready = frame_byte_valid && !tx_busy;
+assign tx_accept        = frame_byte_valid && !tx_busy;
+assign frame_byte_ready = tx_accept;
 
 // ============================================================
 // Frame collector
@@ -101,7 +101,7 @@ modbus_frame_rx u_modbus_frame_rx (
 );
 
 // ============================================================
-// Send whole received frame back
+// Send received frame back
 // ============================================================
 
 always @(posedge clk or negedge rst_n) begin
@@ -111,7 +111,7 @@ always @(posedge clk or negedge rst_n) begin
     end else begin
         tx_start <= 1'b0;
 
-        if (frame_byte_valid && !tx_busy) begin
+        if (tx_accept) begin
             tx_data  <= frame_byte;
             tx_start <= 1'b1;
         end

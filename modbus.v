@@ -1,60 +1,44 @@
 module modbus_frame_rx(
-    clk,
-    rst_n,
+    input  wire       clk,
+    input  wire       rst_n,
 
-    rx_data_i,
-    rx_valid_i,
+    input  wire [7:0] rx_data_i,
+    input  wire       rx_valid_i,
 
-    frame_byte_ready_i,
+    input  wire       frame_byte_ready_i,
 
-    frame_byte_o,
-    frame_byte_valid_o,
-    frame_done_o,
-    frame_len_o,
-    frame_overflow_o,
-    frame_busy_o
+    output reg  [7:0] frame_byte_o,
+    output reg        frame_byte_valid_o,
+    output reg        frame_done_o,
+    output reg  [7:0] frame_len_o,
+    output reg        frame_overflow_o,
+    output reg        frame_busy_o
 );
 
-input clk;
-input rst_n;
+parameter MAX_FRAME_LEN = 8'd255;
+parameter INTER_FRAME_GAP_CYCLES = 16'd950;
 
-input [7:0] rx_data_i;
-input rx_valid_i;
-
-input frame_byte_ready_i;
-
-output [7:0] frame_byte_o;
-output frame_byte_valid_o;
-output frame_done_o;
-output [7:0] frame_len_o;
-output frame_overflow_o;
-output frame_busy_o;
-
-reg [7:0] frame_byte_o;
-reg frame_byte_valid_o;
-reg frame_done_o;
-reg [7:0] frame_len_o;
-reg frame_overflow_o;
-reg frame_busy_o;
-
-reg [7:0] frame_mem [0:255];
+reg [7:0] frame_buf [0:255];
 
 reg [7:0] wr_ptr;
 reg [7:0] rd_ptr;
-reg [7:0] rx_len;
-reg [7:0] out_len;
+reg [7:0] frame_len;
 
 reg [15:0] idle_cnt;
-reg out_active;
+
+reg [1:0] state;
+
+localparam S_IDLE = 2'd0;
+localparam S_RX   = 2'd1;
+localparam S_TX   = 2'd2;
 
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
         wr_ptr             <= 8'd0;
         rd_ptr             <= 8'd0;
-        rx_len             <= 8'd0;
-        out_len            <= 8'd0;
+        frame_len          <= 8'd0;
         idle_cnt           <= 16'd0;
-        out_active         <= 1'b0;
+        state              <= S_IDLE;
 
         frame_byte_o       <= 8'd0;
         frame_byte_valid_o <= 1'b0;
@@ -65,62 +49,73 @@ always @(posedge clk or negedge rst_n) begin
     end else begin
         frame_done_o <= 1'b0;
 
-        if (out_active) begin
-            frame_busy_o <= 1'b1;
+        case (state)
 
-            if (rx_valid_i) begin
-                frame_overflow_o <= 1'b1;
-            end
+            S_IDLE: begin
+                frame_byte_valid_o <= 1'b0;
+                frame_busy_o       <= 1'b0;
+                idle_cnt           <= 16'd0;
+                wr_ptr             <= 8'd0;
+                rd_ptr             <= 8'd0;
+                frame_len          <= 8'd0;
 
-            if (frame_byte_valid_o && frame_byte_ready_i) begin
-                if (rd_ptr == out_len - 8'd1) begin
-                    frame_byte_valid_o <= 1'b0;
-                    out_active         <= 1'b0;
-                    frame_busy_o       <= 1'b0;
-                    rd_ptr             <= 8'd0;
-                    out_len            <= 8'd0;
-                end else begin
-                    rd_ptr       <= rd_ptr + 8'd1;
-                    frame_byte_o <= frame_mem[rd_ptr + 8'd1];
+                if (rx_valid_i) begin
+                    frame_buf[0]     <= rx_data_i;
+                    wr_ptr           <= 8'd1;
+                    frame_len        <= 8'd1;
+                    frame_busy_o     <= 1'b1;
+                    frame_overflow_o <= 1'b0;
+                    state            <= S_RX;
                 end
             end
-        end else begin
-            if (rx_valid_i) begin
+
+            S_RX: begin
                 frame_busy_o <= 1'b1;
-                idle_cnt     <= 16'd0;
 
-                if (rx_len == 8'd255) begin
-                    frame_overflow_o <= 1'b1;
+                if (rx_valid_i) begin
+                    idle_cnt <= 16'd0;
+
+                    if (wr_ptr < MAX_FRAME_LEN) begin
+                        frame_buf[wr_ptr] <= rx_data_i;
+                        wr_ptr            <= wr_ptr + 8'd1;
+                        frame_len         <= frame_len + 8'd1;
+                    end else begin
+                        frame_overflow_o <= 1'b1;
+                    end
                 end else begin
-                    frame_mem[wr_ptr] <= rx_data_i;
-                    wr_ptr            <= wr_ptr + 8'd1;
-                    rx_len            <= rx_len + 8'd1;
-                end
-            end else begin
-                if (rx_len != 8'd0) begin
-                    if (idle_cnt >= 16'd950) begin
+                    if (idle_cnt >= INTER_FRAME_GAP_CYCLES) begin
                         frame_done_o       <= 1'b1;
-                        frame_len_o        <= rx_len;
-
-                        out_active         <= 1'b1;
-                        frame_byte_valid_o <= 1'b1;
-                        frame_byte_o       <= frame_mem[0];
-
-                        out_len            <= rx_len;
+                        frame_len_o        <= frame_len;
                         rd_ptr             <= 8'd0;
-
-                        wr_ptr             <= 8'd0;
-                        rx_len             <= 8'd0;
-                        idle_cnt           <= 16'd0;
+                        frame_byte_o       <= frame_buf[0];
+                        frame_byte_valid_o <= 1'b1;
+                        state              <= S_TX;
                     end else begin
                         idle_cnt <= idle_cnt + 16'd1;
                     end
-                end else begin
-                    idle_cnt     <= 16'd0;
-                    frame_busy_o <= 1'b0;
                 end
             end
-        end
+
+            S_TX: begin
+                frame_busy_o <= 1'b1;
+
+                if (frame_byte_valid_o && frame_byte_ready_i) begin
+                    if (rd_ptr + 8'd1 >= frame_len) begin
+                        frame_byte_valid_o <= 1'b0;
+                        frame_busy_o       <= 1'b0;
+                        state              <= S_IDLE;
+                    end else begin
+                        rd_ptr       <= rd_ptr + 8'd1;
+                        frame_byte_o <= frame_buf[rd_ptr + 8'd1];
+                    end
+                end
+            end
+
+            default: begin
+                state <= S_IDLE;
+            end
+
+        endcase
     end
 end
 
