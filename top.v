@@ -33,19 +33,11 @@ reg        tx_start;
 wire       tx_busy;
 wire       tx_done;
 
-// one-byte pending buffer for simple echo test
-reg [7:0] pending_data;
-reg       pending_valid;
-
 // ============================================================
 // UART RX instance
-// 25 MHz clock, 921600 bps, 8N1
 // ============================================================
 
-intern_rx #(
-    .CLK_FREQ(25000000),
-    .BAUD(921600)
-) u_intern_rx (
+intern_rx u_intern_rx (
     .clk(clk),
     .rst_n(rst_n),
     .uart_rx_i(intern_rx),
@@ -58,13 +50,9 @@ intern_rx #(
 
 // ============================================================
 // UART TX instance
-// 25 MHz clock, 921600 bps, 8N1
 // ============================================================
 
-intern_tx #(
-    .CLK_FREQ(25000000),
-    .BAUD(921600)
-) u_intern_tx (
+intern_tx u_intern_tx (
     .clk(clk),
     .rst_n(rst_n),
 
@@ -77,30 +65,55 @@ intern_tx #(
 );
 
 // ============================================================
-// Temporary echo logic
-// Received byte -> send the same byte back.
-// This is only for Week 1 Day 1 physical UART verification.
+// ModBus frame rx signals
+// ============================================================
+
+wire [7:0] frame_byte;
+wire       frame_byte_valid;
+wire       frame_done;
+wire [7:0] frame_len;
+wire       frame_overflow;
+wire       frame_busy;
+
+wire frame_byte_ready;
+
+assign frame_byte_ready = frame_byte_valid && !tx_busy;
+
+// ============================================================
+// Frame collector
+// ============================================================
+
+modbus_frame_rx u_modbus_frame_rx (
+    .clk(clk),
+    .rst_n(rst_n),
+
+    .rx_data_i(rx_data),
+    .rx_valid_i(rx_valid),
+
+    .frame_byte_ready_i(frame_byte_ready),
+
+    .frame_byte_o(frame_byte),
+    .frame_byte_valid_o(frame_byte_valid),
+    .frame_done_o(frame_done),
+    .frame_len_o(frame_len),
+    .frame_overflow_o(frame_overflow),
+    .frame_busy_o(frame_busy)
+);
+
+// ============================================================
+// Send whole received frame back
 // ============================================================
 
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-        tx_data       <= 8'd0;
-        tx_start      <= 1'b0;
-        pending_data  <= 8'd0;
-        pending_valid <= 1'b0;
+        tx_data  <= 8'd0;
+        tx_start <= 1'b0;
     end else begin
         tx_start <= 1'b0;
 
-        if (rx_valid && !tx_busy) begin
-            tx_data  <= rx_data;
+        if (frame_byte_valid && !tx_busy) begin
+            tx_data  <= frame_byte;
             tx_start <= 1'b1;
-        end else if (rx_valid && tx_busy) begin
-            pending_data  <= rx_data;
-            pending_valid <= 1'b1;
-        end else if (pending_valid && !tx_busy) begin
-            tx_data       <= pending_data;
-            tx_start      <= 1'b1;
-            pending_valid <= 1'b0;
         end
     end
 end

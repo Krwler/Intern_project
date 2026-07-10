@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<Project Version="3" Minor="2" Path="D:/T/bin">
+<Project Version="3" Minor="2" Path="D:/T/bin/intern">
     <Project_Created_Time></Project_Created_Time>
     <TD_Version>6.0.135568</TD_Version>
     <Name>intern</Name>
@@ -34,6 +34,14 @@
                     <Attr Name="CompileOrder" Val="3"/>
                 </FileInfo>
             </File>
+            <File Path="modbus.v">
+                <FileInfo>
+                    <Attr Name="UsedInSyn" Val="true"/>
+                    <Attr Name="UsedInP&R" Val="true"/>
+                    <Attr Name="BelongTo" Val="design_1"/>
+                    <Attr Name="CompileOrder" Val="4"/>
+                </FileInfo>
+            </File>
         </Verilog>
         <ADC_FILE>
             <File Path="pin.adc">
@@ -65,7 +73,7 @@
     <TOP_MODULE>
         <LABEL>top</LABEL>
         <MODULE>top</MODULE>
-        <CREATEINDEX>auto</CREATEINDEX>
+        <CREATEINDEX>user</CREATEINDEX>
     </TOP_MODULE>
     <Property>
     </Property>
