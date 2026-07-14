@@ -1,8 +1,13 @@
 module motor_register(
     input  wire        clk,
     input  wire        rst_n,
+
     input  wire [15:0] reg_addr_i,
-    output reg  [15:0] reg_read_data_o
+    output reg  [15:0] reg_read_data_o,
+
+    input  wire        reg_write_en_i,
+    input  wire [15:0] reg_write_addr_i,
+    input  wire [15:0] reg_write_data_i
 );
 
 reg [15:0] reg_00;
@@ -56,6 +61,34 @@ always @(posedge clk or negedge rst_n) begin
         reg_15 <= 16'h0015;
         reg_16 <= 16'h0016;
         reg_17 <= 16'h0017;
+    end
+    else if(reg_write_en_i) begin
+    case(reg_write_addr_i)
+        16'h0000: reg_00 <= reg_write_data_i;
+
+        16'h0002: reg_02 <= reg_write_data_i;
+        16'h0003: reg_03 <= reg_write_data_i;
+        16'h0004: reg_04 <= reg_write_data_i;
+        16'h0005: reg_05 <= reg_write_data_i;
+        16'h0006: reg_06 <= reg_write_data_i;
+        16'h0007: reg_07 <= reg_write_data_i;
+        16'h0008: reg_08 <= reg_write_data_i;
+        16'h0009: reg_09 <= reg_write_data_i;
+        16'h000A: reg_0A <= reg_write_data_i;
+        16'h000B: reg_0B <= reg_write_data_i;
+        16'h000C: reg_0C <= reg_write_data_i;
+        16'h000D: reg_0D <= reg_write_data_i;
+        16'h000E: reg_0E <= reg_write_data_i;
+        16'h000F: reg_0F <= reg_write_data_i;
+        16'h0010: reg_10 <= reg_write_data_i;
+        16'h0011: reg_11 <= reg_write_data_i;
+
+        16'h0016: reg_16 <= reg_write_data_i;
+
+        default: begin
+        end
+    endcase
+
     end
 end
 

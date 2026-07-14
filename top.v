@@ -50,10 +50,8 @@ modbus_frame #(
 ) u_modbus_frame (
     .clk(clk),
     .rst_n(rst_n),
-
     .rx_data_i(rx_data),
     .rx_valid_i(rx_valid),
-
     .frame_data_o(frame_data),
     .frame_len_o(frame_len),
     .frame_done_o(frame_done),
@@ -65,12 +63,20 @@ modbus_frame #(
 wire [15:0] reg_addr;
 wire [15:0] reg_read_data;
 
+wire        reg_write_en;
+wire [15:0] reg_write_addr;
+wire [15:0] reg_write_data;
+
 motor_register u_motor_register (
     .clk(clk),
     .rst_n(rst_n),
 
     .reg_addr_i(reg_addr),
-    .reg_read_data_o(reg_read_data)
+    .reg_read_data_o(reg_read_data),
+
+    .reg_write_en_i(reg_write_en),
+    .reg_write_addr_i(reg_write_addr),
+    .reg_write_data_i(reg_write_data)
 );
 
 wire [7:0] response_byte;
@@ -89,6 +95,10 @@ modbus_func #(
 
     .reg_addr_o(reg_addr),
     .reg_read_data_i(reg_read_data),
+
+    .reg_write_en_o(reg_write_en),
+    .reg_write_addr_o(reg_write_addr),
+    .reg_write_data_o(reg_write_data),
 
     .tx_accept_i(tx_accept),
     .response_byte_o(response_byte),
