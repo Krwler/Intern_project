@@ -4,7 +4,6 @@ module intern_tx #(
 )(
     input  wire       clk,
     input  wire       rst_n,
-
     input  wire [7:0] tx_data_i,
     input  wire       tx_start_i,
 
@@ -13,49 +12,104 @@ module intern_tx #(
     output reg        tx_done_o
 );
 
-reg [31:0] baud_acc;
-reg [3:0]  bit_cnt;
-reg [9:0]  tx_frame;
+localparam integer CLKS_PER_BIT =
+    (CLK_FREQ + BAUD / 2) / BAUD;
 
-// UART TX: 1 start + 8 data + 1 stop, LSB first
+localparam [1:0] TX_IDLE  = 2'd0;
+localparam [1:0] TX_START = 2'd1;
+localparam [1:0] TX_DATA  = 2'd2;
+localparam [1:0] TX_STOP  = 2'd3;
+
+reg [1:0]  state;
+reg [15:0] clk_count;
+reg [2:0]  bit_index;
+reg [7:0]  tx_buffer;
+
 always @(posedge clk or negedge rst_n) begin
-    if (!rst_n) begin
-        baud_acc  <= 32'd0;
-        bit_cnt   <= 4'd0;
-        tx_frame  <= 10'b1111111111;
-        uart_tx_o <= 1'b1;
-        tx_busy_o <= 1'b0;
-        tx_done_o <= 1'b0;
-    end else begin
+    if(!rst_n) begin
+        state       <= TX_IDLE;
+        clk_count   <= 16'd0;
+        bit_index   <= 3'd0;
+        tx_buffer   <= 8'd0;
+        uart_tx_o   <= 1'b1;
+        tx_busy_o   <= 1'b0;
+        tx_done_o   <= 1'b0;
+    end
+    else begin
         tx_done_o <= 1'b0;
 
-        if (!tx_busy_o) begin
-            baud_acc  <= 32'd0;
-            bit_cnt   <= 4'd0;
-            uart_tx_o <= 1'b1;
+        case(state)
 
-            if (tx_start_i) begin
-                tx_frame  <= {1'b1, tx_data_i, 1'b0};
-                uart_tx_o <= 1'b0;
-                tx_busy_o <= 1'b1;
+            TX_IDLE: begin
+                uart_tx_o <= 1'b1;
+                tx_busy_o <= 1'b0;
+                clk_count <= 16'd0;
+                bit_index <= 3'd0;
+
+                if(tx_start_i) begin
+                    tx_buffer <= tx_data_i;
+                    uart_tx_o <= 1'b0;
+                    tx_busy_o <= 1'b1;
+                    state     <= TX_START;
+                end
             end
-        end else begin
-            if (baud_acc >= (CLK_FREQ - BAUD)) begin
-                baud_acc <= baud_acc + BAUD - CLK_FREQ;
 
-                if (bit_cnt == 4'd9) begin
-                    bit_cnt   <= 4'd0;
+            TX_START: begin
+                tx_busy_o <= 1'b1;
+
+                if(clk_count == CLKS_PER_BIT - 1) begin
+                    clk_count <= 16'd0;
+                    uart_tx_o <= tx_buffer[0];
+                    state     <= TX_DATA;
+                end
+                else begin
+                    clk_count <= clk_count + 1'b1;
+                end
+            end
+
+            TX_DATA: begin
+                tx_busy_o <= 1'b1;
+
+                if(clk_count == CLKS_PER_BIT - 1) begin
+                    clk_count <= 16'd0;
+
+                    if(bit_index == 3'd7) begin
+                        bit_index <= 3'd0;
+                        uart_tx_o <= 1'b1;
+                        state     <= TX_STOP;
+                    end
+                    else begin
+                        bit_index <= bit_index + 1'b1;
+                        uart_tx_o <= tx_buffer[bit_index + 1'b1];
+                    end
+                end
+                else begin
+                    clk_count <= clk_count + 1'b1;
+                end
+            end
+
+            TX_STOP: begin
+                tx_busy_o <= 1'b1;
+
+                if(clk_count == CLKS_PER_BIT - 1) begin
+                    clk_count <= 16'd0;
                     uart_tx_o <= 1'b1;
                     tx_busy_o <= 1'b0;
                     tx_done_o <= 1'b1;
-                end else begin
-                    bit_cnt   <= bit_cnt + 4'd1;
-                    uart_tx_o <= tx_frame[bit_cnt + 4'd1];
+                    state     <= TX_IDLE;
                 end
-            end else begin
-                baud_acc <= baud_acc + BAUD;
+                else begin
+                    clk_count <= clk_count + 1'b1;
+                end
             end
-        end
+
+            default: begin
+                state     <= TX_IDLE;
+                uart_tx_o <= 1'b1;
+                tx_busy_o <= 1'b0;
+            end
+
+        endcase
     end
 end
 

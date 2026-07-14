@@ -12,129 +12,127 @@ module intern_rx #(
     output reg        frame_error_o
 );
 
-localparam integer BAUD16 = BAUD * 16;
+localparam integer CLKS_PER_BIT =
+    (CLK_FREQ + BAUD / 2) / BAUD;
 
-reg [31:0] baud_acc;
-reg        tick16;
+localparam integer HALF_CLKS =
+    CLKS_PER_BIT / 2;
+
+localparam [1:0] RX_IDLE  = 2'd0;
+localparam [1:0] RX_START = 2'd1;
+localparam [1:0] RX_DATA  = 2'd2;
+localparam [1:0] RX_STOP  = 2'd3;
+
+reg [1:0]  state;
+reg [15:0] clk_count;
+reg [2:0]  bit_index;
+reg [7:0]  rx_buffer;
 
 reg rx_meta;
 reg rx_sync;
 
-reg [1:0] state;
-reg [3:0] sample_cnt;
-reg [2:0] bit_cnt;
-reg [7:0] shift_reg;
-
-localparam S_IDLE  = 2'd0;
-localparam S_START = 2'd1;
-localparam S_DATA  = 2'd2;
-localparam S_STOP  = 2'd3;
-
-// 16x baud tick generator
 always @(posedge clk or negedge rst_n) begin
-    if (!rst_n) begin
-        baud_acc <= 32'd0;
-        tick16   <= 1'b0;
-    end else begin
-        if (baud_acc >= (CLK_FREQ - BAUD16)) begin
-            baud_acc <= baud_acc + BAUD16 - CLK_FREQ;
-            tick16   <= 1'b1;
-        end else begin
-            baud_acc <= baud_acc + BAUD16;
-            tick16   <= 1'b0;
-        end
-    end
-end
-
-// input synchronizer
-always @(posedge clk or negedge rst_n) begin
-    if (!rst_n) begin
+    if(!rst_n) begin
         rx_meta <= 1'b1;
         rx_sync <= 1'b1;
-    end else begin
+    end
+    else begin
         rx_meta <= uart_rx_i;
         rx_sync <= rx_meta;
     end
 end
 
-// UART RX: 8N1, LSB first
 always @(posedge clk or negedge rst_n) begin
-    if (!rst_n) begin
-        state         <= S_IDLE;
-        sample_cnt    <= 4'd0;
-        bit_cnt       <= 3'd0;
-        shift_reg     <= 8'd0;
+    if(!rst_n) begin
+        state         <= RX_IDLE;
+        clk_count     <= 16'd0;
+        bit_index     <= 3'd0;
+        rx_buffer     <= 8'd0;
         rx_data_o     <= 8'd0;
         rx_valid_o    <= 1'b0;
         rx_busy_o     <= 1'b0;
         frame_error_o <= 1'b0;
-    end else begin
-        rx_valid_o <= 1'b0;
+    end
+    else begin
+        rx_valid_o    <= 1'b0;
+        frame_error_o <= 1'b0;
 
-        case (state)
-            S_IDLE: begin
-                rx_busy_o     <= 1'b0;
-                frame_error_o <= 1'b0;
-                sample_cnt    <= 4'd0;
-                bit_cnt       <= 3'd0;
+        case(state)
 
-                if (rx_sync == 1'b0) begin
-                    state     <= S_START;
+            RX_IDLE: begin
+                clk_count <= 16'd0;
+                bit_index <= 3'd0;
+                rx_busy_o <= 1'b0;
+
+                if(rx_sync == 1'b0) begin
                     rx_busy_o <= 1'b1;
+                    state     <= RX_START;
                 end
             end
 
-            S_START: begin
-                if (tick16) begin
-                    if (sample_cnt == 4'd7) begin
-                        if (rx_sync == 1'b0) begin
-                            sample_cnt <= 4'd0;
-                            bit_cnt    <= 3'd0;
-                            state      <= S_DATA;
-                        end else begin
-                            state <= S_IDLE;
-                        end
-                    end else begin
-                        sample_cnt <= sample_cnt + 4'd1;
-                    end
+            RX_START: begin
+                rx_busy_o <= 1'b1;
+
+                if(clk_count == HALF_CLKS - 1) begin
+                    clk_count <= 16'd0;
+
+                    if(rx_sync == 1'b0)
+                        state <= RX_DATA;
+                    else
+                        state <= RX_IDLE;
+                end
+                else begin
+                    clk_count <= clk_count + 1'b1;
                 end
             end
 
-            S_DATA: begin
-                if (tick16) begin
-                    if (sample_cnt == 4'd15) begin
-                        sample_cnt <= 4'd0;
-                        shift_reg[bit_cnt] <= rx_sync;
+            RX_DATA: begin
+                rx_busy_o <= 1'b1;
 
-                        if (bit_cnt == 3'd7) begin
-                            state <= S_STOP;
-                        end else begin
-                            bit_cnt <= bit_cnt + 3'd1;
-                        end
-                    end else begin
-                        sample_cnt <= sample_cnt + 4'd1;
+                if(clk_count == CLKS_PER_BIT - 1) begin
+                    clk_count <= 16'd0;
+
+                    rx_buffer[bit_index] <= rx_sync;
+
+                    if(bit_index == 3'd7) begin
+                        bit_index <= 3'd0;
+                        state     <= RX_STOP;
                     end
+                    else begin
+                        bit_index <= bit_index + 1'b1;
+                    end
+                end
+                else begin
+                    clk_count <= clk_count + 1'b1;
                 end
             end
 
-            S_STOP: begin
-                if (tick16) begin
-                    if (sample_cnt == 4'd15) begin
-                        rx_data_o     <= shift_reg;
-                        rx_valid_o    <= rx_sync;
-                        frame_error_o <= ~rx_sync;
-                        rx_busy_o     <= 1'b0;
-                        sample_cnt    <= 4'd0;
-                        state         <= S_IDLE;
-                    end else begin
-                        sample_cnt <= sample_cnt + 4'd1;
+            RX_STOP: begin
+                rx_busy_o <= 1'b1;
+
+                if(clk_count == CLKS_PER_BIT - 1) begin
+                    clk_count <= 16'd0;
+                    rx_busy_o <= 1'b0;
+                    state     <= RX_IDLE;
+
+                    if(rx_sync == 1'b1) begin
+                        rx_data_o  <= rx_buffer;
+                        rx_valid_o <= 1'b1;
                     end
+                    else begin
+                        frame_error_o <= 1'b1;
+                    end
+                end
+                else begin
+                    clk_count <= clk_count + 1'b1;
                 end
             end
 
             default: begin
-                state <= S_IDLE;
+                state     <= RX_IDLE;
+                rx_busy_o <= 1'b0;
             end
+
         endcase
     end
 end

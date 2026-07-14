@@ -1,60 +1,115 @@
 module top(
-    input  wire clk,
-    input  wire intern_rx,
-    output wire intern_tx
+    input  wire       clk,
+    input  wire       intern_rx,
+    output wire       intern_tx,
+    output wire [5:0] LED_Out
 );
 
-// ============================================================
-// Power-on reset
-// ============================================================
+localparam integer CLK_FREQ      = 25000000;
+localparam integer BAUD          = 921600;
+localparam integer FRAME_TIMEOUT = 50000;
 
 reg [15:0] por_cnt = 16'd0;
-wire rst_n = &por_cnt;
+wire rst_n;
+
+assign rst_n = &por_cnt;
 
 always @(posedge clk) begin
-    if (!rst_n) begin
+    if(!rst_n)
         por_cnt <= por_cnt + 16'd1;
-    end
 end
-
-// ============================================================
-// UART RX/TX internal signals
-// ============================================================
 
 wire [7:0] rx_data;
 wire       rx_valid;
 wire       rx_busy;
 wire       rx_frame_error;
 
-reg  [7:0] tx_data;
-reg        tx_start;
-wire       tx_busy;
-wire       tx_done;
-
-// ============================================================
-// UART RX instance
-// ============================================================
-
-intern_rx u_intern_rx (
+intern_rx #(
+    .CLK_FREQ(CLK_FREQ),
+    .BAUD(BAUD)
+) u_intern_rx (
     .clk(clk),
     .rst_n(rst_n),
     .uart_rx_i(intern_rx),
-
     .rx_data_o(rx_data),
     .rx_valid_o(rx_valid),
     .rx_busy_o(rx_busy),
     .frame_error_o(rx_frame_error)
 );
 
-// ============================================================
-// UART TX instance
-// ============================================================
+wire [63:0] frame_data;
+wire [7:0]  frame_len;
+wire        frame_done;
+wire        frame_busy;
+wire        crc_error;
+wire        address_error;
 
-intern_tx u_intern_tx (
+modbus_frame #(
+    .FRAME_TIMEOUT(FRAME_TIMEOUT),
+    .SLAVE_ID(8'h01)
+) u_modbus_frame (
     .clk(clk),
     .rst_n(rst_n),
 
-    .tx_data_i(tx_data),
+    .rx_data_i(rx_data),
+    .rx_valid_i(rx_valid),
+
+    .frame_data_o(frame_data),
+    .frame_len_o(frame_len),
+    .frame_done_o(frame_done),
+    .frame_busy_o(frame_busy),
+    .crc_error_o(crc_error),
+    .address_error_o(address_error)
+);
+
+wire [15:0] reg_addr;
+wire [15:0] reg_read_data;
+
+motor_register u_motor_register (
+    .clk(clk),
+    .rst_n(rst_n),
+
+    .reg_addr_i(reg_addr),
+    .reg_read_data_o(reg_read_data)
+);
+
+wire [7:0] response_byte;
+wire       response_valid;
+wire       tx_accept;
+
+modbus_func #(
+    .SLAVE_ID(8'h01),
+    .REGISTER_COUNT(24)
+) u_modbus_func (
+    .clk(clk),
+    .rst_n(rst_n),
+
+    .frame_data_i(frame_data),
+    .frame_done_i(frame_done),
+
+    .reg_addr_o(reg_addr),
+    .reg_read_data_i(reg_read_data),
+
+    .tx_accept_i(tx_accept),
+    .response_byte_o(response_byte),
+    .response_valid_o(response_valid)
+);
+
+wire tx_busy;
+wire tx_done;
+wire tx_start;
+
+assign tx_start  = response_valid && !tx_busy;
+assign tx_accept = tx_start;
+
+intern_tx #(
+    .CLK_FREQ(CLK_FREQ),
+    .BAUD(BAUD)
+) u_intern_tx (
+    .clk(clk),
+    .rst_n(rst_n),
+
+    .tx_data_i(response_byte),
     .tx_start_i(tx_start),
 
     .uart_tx_o(intern_tx),
@@ -62,60 +117,18 @@ intern_tx u_intern_tx (
     .tx_done_o(tx_done)
 );
 
-// ============================================================
-// ModBus frame rx signals
-// ============================================================
-
-wire [7:0] frame_byte;
-wire       frame_byte_valid;
-wire       frame_done;
-wire [7:0] frame_len;
-wire       frame_overflow;
-wire       frame_busy;
-
-wire       frame_byte_ready;
-wire       tx_accept;
-
-assign tx_accept        = frame_byte_valid && !tx_busy;
-assign frame_byte_ready = tx_accept;
-
-// ============================================================
-// Frame collector
-// ============================================================
-
-modbus_frame_rx u_modbus_frame_rx (
+led_debug u_led_debug (
     .clk(clk),
     .rst_n(rst_n),
 
-    .rx_data_i(rx_data),
-    .rx_valid_i(rx_valid),
+    .rx_valid(rx_valid),
+    .frame_done(frame_done),
+    .crc_error(crc_error),
+    .address_error(address_error),
+    .response_valid(response_valid),
+    .tx_done(tx_done),
 
-    .frame_byte_ready_i(frame_byte_ready),
-
-    .frame_byte_o(frame_byte),
-    .frame_byte_valid_o(frame_byte_valid),
-    .frame_done_o(frame_done),
-    .frame_len_o(frame_len),
-    .frame_overflow_o(frame_overflow),
-    .frame_busy_o(frame_busy)
+    .LED_Out(LED_Out)
 );
-
-// ============================================================
-// Send received frame back
-// ============================================================
-
-always @(posedge clk or negedge rst_n) begin
-    if (!rst_n) begin
-        tx_data  <= 8'd0;
-        tx_start <= 1'b0;
-    end else begin
-        tx_start <= 1'b0;
-
-        if (tx_accept) begin
-            tx_data  <= frame_byte;
-            tx_start <= 1'b1;
-        end
-    end
-end
 
 endmodule
