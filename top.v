@@ -1,33 +1,33 @@
 module top(
-    input  wire       clk,
-    input  wire       intern_rx,
-    output wire       intern_tx,
+    input wire clk,
+    input wire intern_rx,
+    output wire intern_tx,
     output wire [5:0] LED_Out
 );
 
-localparam integer CLK_FREQ      = 25000000;
-localparam integer BAUD          = 921600;
-localparam integer FRAME_TIMEOUT = 50000;
+localparam integer CLK_FREQ=25000000;
+localparam integer BAUD=921600;
+localparam integer FRAME_TIMEOUT=50000;
 
-reg [15:0] por_cnt = 16'd0;
+reg [15:0] por_cnt=16'd0;
 wire rst_n;
 
-assign rst_n = &por_cnt;
+assign rst_n=&por_cnt;
 
 always @(posedge clk) begin
     if(!rst_n)
-        por_cnt <= por_cnt + 16'd1;
+        por_cnt<=por_cnt+16'd1;
 end
 
 wire [7:0] rx_data;
-wire       rx_valid;
-wire       rx_busy;
-wire       rx_frame_error;
+wire rx_valid;
+wire rx_busy;
+wire rx_frame_error;
 
 intern_rx #(
     .CLK_FREQ(CLK_FREQ),
     .BAUD(BAUD)
-) u_intern_rx (
+) u_intern_rx(
     .clk(clk),
     .rst_n(rst_n),
     .uart_rx_i(intern_rx),
@@ -38,16 +38,16 @@ intern_rx #(
 );
 
 wire [63:0] frame_data;
-wire [7:0]  frame_len;
-wire        frame_done;
-wire        frame_busy;
-wire        crc_error;
-wire        address_error;
+wire [7:0] frame_len;
+wire frame_done;
+wire frame_busy;
+wire crc_error;
+wire address_error;
 
 modbus_frame #(
     .FRAME_TIMEOUT(FRAME_TIMEOUT),
     .SLAVE_ID(8'h01)
-) u_modbus_frame (
+) u_modbus_frame(
     .clk(clk),
     .rst_n(rst_n),
     .rx_data_i(rx_data),
@@ -62,12 +62,32 @@ modbus_frame #(
 
 wire [15:0] reg_addr;
 wire [15:0] reg_read_data;
-
-wire        reg_write_en;
+wire reg_write_en;
 wire [15:0] reg_write_addr;
 wire [15:0] reg_write_data;
 
-motor_register u_motor_register (
+wire [15:0] motor_ctrl;
+wire signed [31:0] motor_r;
+wire signed [31:0] motor_l;
+wire signed [31:0] motor_j;
+wire signed [31:0] motor_b;
+wire signed [31:0] motor_kt;
+wire signed [31:0] motor_ke;
+wire signed [31:0] motor_va;
+wire signed [31:0] motor_tl;
+wire [15:0] motor_dt;
+
+wire motor_enable;
+wire motor_reset;
+wire motor_update_tick;
+wire motor_update_done;
+wire signed [31:0] motor_current;
+wire signed [31:0] motor_speed;
+
+assign motor_enable=motor_ctrl[0];
+assign motor_reset=motor_ctrl[1];
+
+motor_register u_motor_register(
     .clk(clk),
     .rst_n(rst_n),
 
@@ -76,17 +96,60 @@ motor_register u_motor_register (
 
     .reg_write_en_i(reg_write_en),
     .reg_write_addr_i(reg_write_addr),
-    .reg_write_data_i(reg_write_data)
+    .reg_write_data_i(reg_write_data),
+
+    .model_update_i(motor_update_done),
+    .model_current_i(motor_current),
+    .model_speed_i(motor_speed),
+
+    .ctrl_o(motor_ctrl),
+    .r_o(motor_r),
+    .l_o(motor_l),
+    .j_o(motor_j),
+    .b_o(motor_b),
+    .kt_o(motor_kt),
+    .ke_o(motor_ke),
+    .va_o(motor_va),
+    .tl_o(motor_tl),
+    .dt_cycles_o(motor_dt)
+);
+
+motor_timer u_motor_timer(
+    .clk(clk),
+    .rst_n(rst_n),
+    .enable_i(motor_enable),
+    .update_tick_o(motor_update_tick)
+);
+
+motor_model u_motor_model(
+    .clk(clk),
+    .rst_n(rst_n),
+    .enable_i(motor_enable),
+    .model_reset_i(motor_reset),
+    .update_tick_i(motor_update_tick),
+
+    .r_i(motor_r),
+    .l_i(motor_l),
+    .j_i(motor_j),
+    .b_i(motor_b),
+    .kt_i(motor_kt),
+    .ke_i(motor_ke),
+    .va_i(motor_va),
+    .tl_i(motor_tl),
+
+    .current_o(motor_current),
+    .speed_o(motor_speed),
+    .update_done_o(motor_update_done)
 );
 
 wire [7:0] response_byte;
-wire       response_valid;
-wire       tx_accept;
+wire response_valid;
+wire tx_accept;
 
 modbus_func #(
     .SLAVE_ID(8'h01),
     .REGISTER_COUNT(24)
-) u_modbus_func (
+) u_modbus_func(
     .clk(clk),
     .rst_n(rst_n),
 
@@ -109,13 +172,13 @@ wire tx_busy;
 wire tx_done;
 wire tx_start;
 
-assign tx_start  = response_valid && !tx_busy;
-assign tx_accept = tx_start;
+assign tx_start=response_valid&&!tx_busy;
+assign tx_accept=tx_start;
 
 intern_tx #(
     .CLK_FREQ(CLK_FREQ),
     .BAUD(BAUD)
-) u_intern_tx (
+) u_intern_tx(
     .clk(clk),
     .rst_n(rst_n),
 
@@ -127,7 +190,7 @@ intern_tx #(
     .tx_done_o(tx_done)
 );
 
-led_debug u_led_debug (
+led_debug u_led_debug(
     .clk(clk),
     .rst_n(rst_n),
 
