@@ -5,9 +5,9 @@ module top(
     output wire [5:0] LED_Out
 );
 
-localparam integer CLK_FREQ       = 25000000;
-localparam integer BAUD           = 921600;
-localparam integer FRAME_TIMEOUT  = 50000;
+localparam integer CLK_FREQ        = 25000000;
+localparam integer BAUD            = 921600;
+localparam integer FRAME_TIMEOUT   = 50000;
 localparam integer MAX_FRAME_BYTES = 64;
 
 reg [15:0] por_cnt = 16'd0;
@@ -67,6 +67,7 @@ wire [15:0] reg_read_data;
 wire        reg_write_en;
 wire [15:0] reg_write_addr;
 wire [15:0] reg_write_data;
+wire        state_snapshot;
 
 wire [15:0] motor_ctrl;
 wire signed [31:0] motor_r;
@@ -101,6 +102,7 @@ motor_register u_motor_register(
     .reg_write_data_i(reg_write_data),
 
     .model_update_i(motor_update_done),
+    .state_snapshot_i(state_snapshot),
     .model_current_i(motor_current),
     .model_speed_i(motor_speed),
 
@@ -164,6 +166,8 @@ modbus_func #(
     .reg_write_en_o(reg_write_en),
     .reg_write_addr_o(reg_write_addr),
     .reg_write_data_o(reg_write_data),
+
+    .state_snapshot_o(state_snapshot),
 
     .tx_accept_i(tx_accept),
     .response_byte_o(response_byte),

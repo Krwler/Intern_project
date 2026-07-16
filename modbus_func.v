@@ -11,13 +11,15 @@ module modbus_func #(
     output reg  [15:0]  reg_addr_o,
     input  wire [15:0]  reg_read_data_i,
 
-    output reg          reg_write_en_o,
+    output reg           reg_write_en_o,
     output reg  [15:0]  reg_write_addr_o,
     output reg  [15:0]  reg_write_data_o,
 
-    input  wire         tx_accept_i,
-    output reg  [7:0]   response_byte_o,
-    output reg          response_valid_o
+    output reg           state_snapshot_o,
+
+    input  wire          tx_accept_i,
+    output reg  [7:0]    response_byte_o,
+    output reg           response_valid_o
 );
 
 localparam [2:0] IDLE        = 3'd0;
@@ -26,8 +28,8 @@ localparam [2:0] READ_DATA   = 3'd2;
 localparam [2:0] SEND_RESP   = 3'd3;
 localparam [2:0] WRITE_MULTI = 3'd4;
 
-localparam [7:0] FUNC_READ_HOLDING  = 8'h03;
-localparam [7:0] FUNC_WRITE_SINGLE  = 8'h06;
+localparam [7:0] FUNC_READ_HOLDING   = 8'h03;
+localparam [7:0] FUNC_WRITE_SINGLE   = 8'h06;
 localparam [7:0] FUNC_WRITE_MULTIPLE = 8'h10;
 
 localparam [7:0] EX_ILLEGAL_FUNC  = 8'h01;
@@ -42,7 +44,7 @@ reg [5:0] response_index;
 
 reg [15:0] read_quantity;
 reg [15:0] read_index;
-reg [5:0]  response_byte_count;
+reg [5:0] response_byte_count;
 reg [15:0] response_crc;
 
 reg [15:0] write_buffer [0:REGISTER_COUNT-1];
@@ -62,7 +64,7 @@ wire [7:0] request_byte_count;
 wire [15:0] read_crc_high;
 wire [15:0] read_crc_next;
 
-assign request_id   = frame_data_i[7:0];
+assign request_id = frame_data_i[7:0];
 assign request_func = frame_data_i[15:8];
 
 assign request_addr = {
@@ -199,39 +201,39 @@ always @(posedge clk or negedge rst_n) begin
 
         reg_addr_o <= 16'd0;
 
-        reg_write_en_o   <= 1'b0;
+        reg_write_en_o <= 1'b0;
         reg_write_addr_o <= 16'd0;
         reg_write_data_o <= 16'd0;
 
-        response_length <= 6'd0;
-        response_index  <= 6'd0;
+        state_snapshot_o <= 1'b0;
 
-        read_quantity       <= 16'd0;
-        read_index          <= 16'd0;
+        response_length <= 6'd0;
+        response_index <= 6'd0;
+
+        read_quantity <= 16'd0;
+        read_index <= 16'd0;
         response_byte_count <= 6'd0;
-        response_crc        <= 16'hFFFF;
+        response_crc <= 16'hFFFF;
 
         write_start_addr <= 16'd0;
-        write_quantity   <= 16'd0;
-        write_index      <= 16'd0;
+        write_quantity <= 16'd0;
+        write_index <= 16'd0;
 
-        response_byte_o  <= 8'd0;
+        response_byte_o <= 8'd0;
         response_valid_o <= 1'b0;
-    end
-    else begin
+    end else begin
         reg_write_en_o <= 1'b0;
+        state_snapshot_o <= 1'b0;
 
         case(state)
-
             IDLE: begin
                 response_valid_o <= 1'b0;
-                response_index   <= 6'd0;
+                response_index <= 6'd0;
 
                 if(frame_done_i) begin
                     if(request_id != SLAVE_ID) begin
                         state <= IDLE;
-                    end
-                    else if(request_func == FUNC_READ_HOLDING) begin
+                    end else if(request_func == FUNC_READ_HOLDING) begin
                         if(!read_range_valid(
                             request_addr,
                             request_quantity
@@ -261,11 +263,10 @@ always @(posedge clk or negedge rst_n) begin
                                 response_crc[15:8];
 
                             response_length <= 6'd5;
-                            response_index  <= 6'd0;
+                            response_index <= 6'd0;
 
                             state <= SEND_RESP;
-                        end
-                        else begin
+                        end else begin
                             response_buffer[0] <=
                                 request_id;
 
@@ -290,15 +291,18 @@ always @(posedge clk or negedge rst_n) begin
                             reg_addr_o <= request_addr;
 
                             read_quantity <= request_quantity;
-                            read_index    <= 16'd0;
+                            read_index <= 16'd0;
 
                             response_byte_count <=
                                 request_quantity[5:0] << 1;
 
+                            state_snapshot_o <= 1'b1;
+
                             state <= READ_WAIT;
                         end
-                    end
-                    else if(request_func == FUNC_WRITE_SINGLE) begin
+                    end else if(
+                        request_func == FUNC_WRITE_SINGLE
+                    ) begin
                         if(!write_addr_valid(request_addr)) begin
                             response_buffer[0] <= request_id;
                             response_buffer[1] <=
@@ -325,14 +329,13 @@ always @(posedge clk or negedge rst_n) begin
                                 response_crc[15:8];
 
                             response_length <= 6'd5;
-                            response_index  <= 6'd0;
+                            response_index <= 6'd0;
 
                             state <= SEND_RESP;
-                        end
-                        else begin
+                        end else begin
                             reg_write_addr_o <= request_addr;
                             reg_write_data_o <= request_value;
-                            reg_write_en_o   <= 1'b1;
+                            reg_write_en_o <= 1'b1;
 
                             response_buffer[0] <=
                                 frame_data_i[7:0];
@@ -359,17 +362,19 @@ always @(posedge clk or negedge rst_n) begin
                                 frame_data_i[63:56];
 
                             response_length <= 6'd8;
-                            response_index  <= 6'd0;
+                            response_index <= 6'd0;
 
                             state <= SEND_RESP;
                         end
-                    end
-                    else if(request_func == FUNC_WRITE_MULTIPLE) begin
-                        if((request_quantity < 16'd1) ||
-                           (request_quantity > REGISTER_COUNT) ||
-                           ({8'd0, request_byte_count} !=
-                            (request_quantity << 1))) begin
-
+                    end else if(
+                        request_func == FUNC_WRITE_MULTIPLE
+                    ) begin
+                        if(
+                            (request_quantity < 16'd1) ||
+                            (request_quantity > REGISTER_COUNT) ||
+                            ({8'd0, request_byte_count} !=
+                             (request_quantity << 1))
+                        ) begin
                             response_buffer[0] <= request_id;
                             response_buffer[1] <=
                                 FUNC_WRITE_MULTIPLE | 8'h80;
@@ -395,14 +400,15 @@ always @(posedge clk or negedge rst_n) begin
                                 response_crc[15:8];
 
                             response_length <= 6'd5;
-                            response_index  <= 6'd0;
+                            response_index <= 6'd0;
 
                             state <= SEND_RESP;
-                        end
-                        else if(!write_range_valid(
-                            request_addr,
-                            request_quantity
-                        )) begin
+                        end else if(
+                            !write_range_valid(
+                                request_addr,
+                                request_quantity
+                            )
+                        ) begin
                             response_buffer[0] <= request_id;
                             response_buffer[1] <=
                                 FUNC_WRITE_MULTIPLE | 8'h80;
@@ -428,11 +434,10 @@ always @(posedge clk or negedge rst_n) begin
                                 response_crc[15:8];
 
                             response_length <= 6'd5;
-                            response_index  <= 6'd0;
+                            response_index <= 6'd0;
 
                             state <= SEND_RESP;
-                        end
-                        else begin
+                        end else begin
                             for(
                                 buffer_index = 0;
                                 buffer_index < REGISTER_COUNT;
@@ -453,8 +458,8 @@ always @(posedge clk or negedge rst_n) begin
                             end
 
                             write_start_addr <= request_addr;
-                            write_quantity   <= request_quantity;
-                            write_index      <= 16'd0;
+                            write_quantity <= request_quantity;
+                            write_index <= 16'd0;
 
                             response_buffer[0] <=
                                 frame_data_i[7:0];
@@ -502,12 +507,11 @@ always @(posedge clk or negedge rst_n) begin
                                 response_crc[15:8];
 
                             response_length <= 6'd8;
-                            response_index  <= 6'd0;
+                            response_index <= 6'd0;
 
                             state <= WRITE_MULTI;
                         end
-                    end
-                    else begin
+                    end else begin
                         response_buffer[0] <= request_id;
                         response_buffer[1] <=
                             request_func | 8'h80;
@@ -532,7 +536,7 @@ always @(posedge clk or negedge rst_n) begin
                             response_crc[15:8];
 
                         response_length <= 6'd5;
-                        response_index  <= 6'd0;
+                        response_index <= 6'd0;
 
                         state <= SEND_RESP;
                     end
@@ -555,9 +559,10 @@ always @(posedge clk or negedge rst_n) begin
                     6'd4 + {read_index[4:0], 1'b0}
                 ] <= reg_read_data_i[7:0];
 
-                if(read_index ==
-                   read_quantity - 16'd1) begin
-
+                if(
+                    read_index ==
+                    read_quantity - 16'd1
+                ) begin
                     response_buffer[
                         6'd3 + response_byte_count
                     ] <= read_crc_next[7:0];
@@ -570,11 +575,10 @@ always @(posedge clk or negedge rst_n) begin
                         6'd5 + response_byte_count;
 
                     response_index <= 6'd0;
-                    response_crc   <= read_crc_next;
+                    response_crc <= read_crc_next;
 
                     state <= SEND_RESP;
-                end
-                else begin
+                end else begin
                     response_crc <= read_crc_next;
 
                     read_index <=
@@ -598,13 +602,13 @@ always @(posedge clk or negedge rst_n) begin
 
                 reg_write_en_o <= 1'b1;
 
-                if(write_index ==
-                   write_quantity - 16'd1) begin
-
+                if(
+                    write_index ==
+                    write_quantity - 16'd1
+                ) begin
                     response_index <= 6'd0;
                     state <= SEND_RESP;
-                end
-                else begin
+                end else begin
                     write_index <= write_index + 16'd1;
                 end
             end
@@ -615,17 +619,16 @@ always @(posedge clk or negedge rst_n) begin
                         response_buffer[response_index];
 
                     response_valid_o <= 1'b1;
-                end
-                else if(tx_accept_i) begin
-                    if(response_index ==
-                       response_length - 6'd1) begin
-
-                        response_index   <= 6'd0;
+                end else if(tx_accept_i) begin
+                    if(
+                        response_index ==
+                        response_length - 6'd1
+                    ) begin
+                        response_index <= 6'd0;
                         response_valid_o <= 1'b0;
 
                         state <= IDLE;
-                    end
-                    else begin
+                    end else begin
                         response_index <=
                             response_index + 6'd1;
 
@@ -642,11 +645,11 @@ always @(posedge clk or negedge rst_n) begin
             default: begin
                 state <= IDLE;
 
-                response_index   <= 6'd0;
+                response_index <= 6'd0;
                 response_valid_o <= 1'b0;
-                reg_write_en_o   <= 1'b0;
+                reg_write_en_o <= 1'b0;
+                state_snapshot_o <= 1'b0;
             end
-
         endcase
     end
 end
