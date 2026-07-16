@@ -2,34 +2,37 @@ module modbus_func #(
     parameter [7:0] SLAVE_ID = 8'h01,
     parameter integer REGISTER_COUNT = 24
 )(
-    input  wire        clk,
-    input  wire        rst_n,
+    input  wire         clk,
+    input  wire         rst_n,
 
-    input  wire [63:0] frame_data_i,
-    input  wire        frame_done_i,
+    input  wire [511:0] frame_data_i,
+    input  wire         frame_done_i,
 
-    output reg  [15:0] reg_addr_o,
-    input  wire [15:0] reg_read_data_i,
+    output reg  [15:0]  reg_addr_o,
+    input  wire [15:0]  reg_read_data_i,
 
-    output reg         reg_write_en_o,
-    output reg  [15:0] reg_write_addr_o,
-    output reg  [15:0] reg_write_data_o,
+    output reg          reg_write_en_o,
+    output reg  [15:0]  reg_write_addr_o,
+    output reg  [15:0]  reg_write_data_o,
 
-    input  wire        tx_accept_i,
-    output reg  [7:0]  response_byte_o,
-    output reg         response_valid_o
+    input  wire         tx_accept_i,
+    output reg  [7:0]   response_byte_o,
+    output reg          response_valid_o
 );
 
-localparam [2:0] IDLE      = 3'd0;
-localparam [2:0] READ_WAIT = 3'd1;
-localparam [2:0] READ_DATA = 3'd2;
-localparam [2:0] SEND_RESP = 3'd3;
+localparam [2:0] IDLE        = 3'd0;
+localparam [2:0] READ_WAIT   = 3'd1;
+localparam [2:0] READ_DATA   = 3'd2;
+localparam [2:0] SEND_RESP   = 3'd3;
+localparam [2:0] WRITE_MULTI = 3'd4;
 
-localparam [7:0] FUNC_READ_HOLDING = 8'h03;
-localparam [7:0] FUNC_WRITE_SINGLE = 8'h06;
+localparam [7:0] FUNC_READ_HOLDING  = 8'h03;
+localparam [7:0] FUNC_WRITE_SINGLE  = 8'h06;
+localparam [7:0] FUNC_WRITE_MULTIPLE = 8'h10;
 
-localparam [7:0] EX_ILLEGAL_FUNC = 8'h01;
-localparam [7:0] EX_ILLEGAL_ADDR = 8'h02;
+localparam [7:0] EX_ILLEGAL_FUNC  = 8'h01;
+localparam [7:0] EX_ILLEGAL_ADDR  = 8'h02;
+localparam [7:0] EX_ILLEGAL_VALUE = 8'h03;
 
 reg [2:0] state;
 
@@ -42,11 +45,19 @@ reg [15:0] read_index;
 reg [5:0]  response_byte_count;
 reg [15:0] response_crc;
 
+reg [15:0] write_buffer [0:REGISTER_COUNT-1];
+reg [15:0] write_start_addr;
+reg [15:0] write_quantity;
+reg [15:0] write_index;
+
+integer buffer_index;
+
 wire [7:0] request_id;
 wire [7:0] request_func;
 wire [15:0] request_addr;
 wire [15:0] request_value;
 wire [15:0] request_quantity;
+wire [7:0] request_byte_count;
 
 wire [15:0] read_crc_high;
 wire [15:0] read_crc_next;
@@ -64,11 +75,16 @@ assign request_value = {
     frame_data_i[47:40]
 };
 
-assign request_quantity = request_value;
+assign request_quantity = {
+    frame_data_i[39:32],
+    frame_data_i[47:40]
+};
+
+assign request_byte_count = frame_data_i[55:48];
 
 function [15:0] crc16_byte;
     input [15:0] crc_in;
-    input [7:0]  data_in;
+    input [7:0] data_in;
 
     integer i;
     reg [15:0] crc;
@@ -100,7 +116,7 @@ function read_range_valid;
 
         read_range_valid =
             (quantity >= 16'd1) &&
-            (quantity <= 16'd24) &&
+            (quantity <= REGISTER_COUNT) &&
             (start_addr < REGISTER_COUNT) &&
             (end_addr <= REGISTER_COUNT);
     end
@@ -129,6 +145,42 @@ function write_addr_valid;
     end
 endfunction
 
+function write_range_valid;
+    input [15:0] start_addr;
+    input [15:0] quantity;
+
+    integer i;
+    reg [16:0] end_addr;
+    reg valid;
+
+    begin
+        end_addr =
+            {1'b0, start_addr} +
+            {1'b0, quantity};
+
+        valid = 1'b1;
+
+        if(quantity < 16'd1)
+            valid = 1'b0;
+        else if(quantity > REGISTER_COUNT)
+            valid = 1'b0;
+        else if(start_addr >= REGISTER_COUNT)
+            valid = 1'b0;
+        else if(end_addr > REGISTER_COUNT)
+            valid = 1'b0;
+        else begin
+            for(i = 0; i < REGISTER_COUNT; i = i + 1) begin
+                if(i < quantity) begin
+                    if(!write_addr_valid(start_addr + i))
+                        valid = 1'b0;
+                end
+            end
+        end
+
+        write_range_valid = valid;
+    end
+endfunction
+
 assign read_crc_high =
     crc16_byte(
         response_crc,
@@ -154,10 +206,14 @@ always @(posedge clk or negedge rst_n) begin
         response_length <= 6'd0;
         response_index  <= 6'd0;
 
-        read_quantity      <= 16'd0;
-        read_index         <= 16'd0;
+        read_quantity       <= 16'd0;
+        read_index          <= 16'd0;
         response_byte_count <= 6'd0;
-        response_crc       <= 16'hFFFF;
+        response_crc        <= 16'hFFFF;
+
+        write_start_addr <= 16'd0;
+        write_quantity   <= 16'd0;
+        write_index      <= 16'd0;
 
         response_byte_o  <= 8'd0;
         response_valid_o <= 1'b0;
@@ -175,7 +231,6 @@ always @(posedge clk or negedge rst_n) begin
                     if(request_id != SLAVE_ID) begin
                         state <= IDLE;
                     end
-
                     else if(request_func == FUNC_READ_HOLDING) begin
                         if(!read_range_valid(
                             request_addr,
@@ -229,8 +284,7 @@ always @(posedge clk or negedge rst_n) begin
                                         ),
                                         FUNC_READ_HOLDING
                                     ),
-                                    request_quantity[7:0]
-                                    << 1
+                                    request_quantity[7:0] << 1
                                 );
 
                             reg_addr_o <= request_addr;
@@ -244,7 +298,6 @@ always @(posedge clk or negedge rst_n) begin
                             state <= READ_WAIT;
                         end
                     end
-
                     else if(request_func == FUNC_WRITE_SINGLE) begin
                         if(!write_addr_valid(request_addr)) begin
                             response_buffer[0] <= request_id;
@@ -311,7 +364,149 @@ always @(posedge clk or negedge rst_n) begin
                             state <= SEND_RESP;
                         end
                     end
+                    else if(request_func == FUNC_WRITE_MULTIPLE) begin
+                        if((request_quantity < 16'd1) ||
+                           (request_quantity > REGISTER_COUNT) ||
+                           ({8'd0, request_byte_count} !=
+                            (request_quantity << 1))) begin
 
+                            response_buffer[0] <= request_id;
+                            response_buffer[1] <=
+                                FUNC_WRITE_MULTIPLE | 8'h80;
+                            response_buffer[2] <=
+                                EX_ILLEGAL_VALUE;
+
+                            response_crc =
+                                crc16_byte(
+                                    crc16_byte(
+                                        crc16_byte(
+                                            16'hFFFF,
+                                            request_id
+                                        ),
+                                        FUNC_WRITE_MULTIPLE |
+                                        8'h80
+                                    ),
+                                    EX_ILLEGAL_VALUE
+                                );
+
+                            response_buffer[3] <=
+                                response_crc[7:0];
+                            response_buffer[4] <=
+                                response_crc[15:8];
+
+                            response_length <= 6'd5;
+                            response_index  <= 6'd0;
+
+                            state <= SEND_RESP;
+                        end
+                        else if(!write_range_valid(
+                            request_addr,
+                            request_quantity
+                        )) begin
+                            response_buffer[0] <= request_id;
+                            response_buffer[1] <=
+                                FUNC_WRITE_MULTIPLE | 8'h80;
+                            response_buffer[2] <=
+                                EX_ILLEGAL_ADDR;
+
+                            response_crc =
+                                crc16_byte(
+                                    crc16_byte(
+                                        crc16_byte(
+                                            16'hFFFF,
+                                            request_id
+                                        ),
+                                        FUNC_WRITE_MULTIPLE |
+                                        8'h80
+                                    ),
+                                    EX_ILLEGAL_ADDR
+                                );
+
+                            response_buffer[3] <=
+                                response_crc[7:0];
+                            response_buffer[4] <=
+                                response_crc[15:8];
+
+                            response_length <= 6'd5;
+                            response_index  <= 6'd0;
+
+                            state <= SEND_RESP;
+                        end
+                        else begin
+                            for(
+                                buffer_index = 0;
+                                buffer_index < REGISTER_COUNT;
+                                buffer_index = buffer_index + 1
+                            ) begin
+                                write_buffer[buffer_index] <= {
+                                    frame_data_i[
+                                        56 +
+                                        (buffer_index * 16)
+                                        +: 8
+                                    ],
+                                    frame_data_i[
+                                        64 +
+                                        (buffer_index * 16)
+                                        +: 8
+                                    ]
+                                };
+                            end
+
+                            write_start_addr <= request_addr;
+                            write_quantity   <= request_quantity;
+                            write_index      <= 16'd0;
+
+                            response_buffer[0] <=
+                                frame_data_i[7:0];
+
+                            response_buffer[1] <=
+                                frame_data_i[15:8];
+
+                            response_buffer[2] <=
+                                frame_data_i[23:16];
+
+                            response_buffer[3] <=
+                                frame_data_i[31:24];
+
+                            response_buffer[4] <=
+                                frame_data_i[39:32];
+
+                            response_buffer[5] <=
+                                frame_data_i[47:40];
+
+                            response_crc =
+                                crc16_byte(
+                                    crc16_byte(
+                                        crc16_byte(
+                                            crc16_byte(
+                                                crc16_byte(
+                                                    crc16_byte(
+                                                        16'hFFFF,
+                                                        frame_data_i[7:0]
+                                                    ),
+                                                    frame_data_i[15:8]
+                                                ),
+                                                frame_data_i[23:16]
+                                            ),
+                                            frame_data_i[31:24]
+                                        ),
+                                        frame_data_i[39:32]
+                                    ),
+                                    frame_data_i[47:40]
+                                );
+
+                            response_buffer[6] <=
+                                response_crc[7:0];
+
+                            response_buffer[7] <=
+                                response_crc[15:8];
+
+                            response_length <= 6'd8;
+                            response_index  <= 6'd0;
+
+                            state <= WRITE_MULTI;
+                        end
+                    end
                     else begin
                         response_buffer[0] <= request_id;
                         response_buffer[1] <=
@@ -389,6 +584,28 @@ always @(posedge clk or negedge rst_n) begin
                         reg_addr_o + 16'd1;
 
                     state <= READ_WAIT;
+                end
+            end
+
+            WRITE_MULTI: begin
+                response_valid_o <= 1'b0;
+
+                reg_write_addr_o <=
+                    write_start_addr + write_index;
+
+                reg_write_data_o <=
+                    write_buffer[write_index];
+
+                reg_write_en_o <= 1'b1;
+
+                if(write_index ==
+                   write_quantity - 16'd1) begin
+
+                    response_index <= 6'd0;
+                    state <= SEND_RESP;
+                end
+                else begin
+                    write_index <= write_index + 16'd1;
                 end
             end
 

@@ -1,28 +1,29 @@
 module top(
-    input wire clk,
-    input wire intern_rx,
-    output wire intern_tx,
+    input  wire       clk,
+    input  wire       intern_rx,
+    output wire       intern_tx,
     output wire [5:0] LED_Out
 );
 
-localparam integer CLK_FREQ=25000000;
-localparam integer BAUD=921600;
-localparam integer FRAME_TIMEOUT=50000;
+localparam integer CLK_FREQ       = 25000000;
+localparam integer BAUD           = 921600;
+localparam integer FRAME_TIMEOUT  = 50000;
+localparam integer MAX_FRAME_BYTES = 64;
 
-reg [15:0] por_cnt=16'd0;
+reg [15:0] por_cnt = 16'd0;
 wire rst_n;
 
-assign rst_n=&por_cnt;
+assign rst_n = &por_cnt;
 
 always @(posedge clk) begin
     if(!rst_n)
-        por_cnt<=por_cnt+16'd1;
+        por_cnt <= por_cnt + 16'd1;
 end
 
 wire [7:0] rx_data;
-wire rx_valid;
-wire rx_busy;
-wire rx_frame_error;
+wire       rx_valid;
+wire       rx_busy;
+wire       rx_frame_error;
 
 intern_rx #(
     .CLK_FREQ(CLK_FREQ),
@@ -37,15 +38,16 @@ intern_rx #(
     .frame_error_o(rx_frame_error)
 );
 
-wire [63:0] frame_data;
+wire [(MAX_FRAME_BYTES*8)-1:0] frame_data;
 wire [7:0] frame_len;
-wire frame_done;
-wire frame_busy;
-wire crc_error;
-wire address_error;
+wire       frame_done;
+wire       frame_busy;
+wire       crc_error;
+wire       address_error;
 
 modbus_frame #(
     .FRAME_TIMEOUT(FRAME_TIMEOUT),
+    .MAX_FRAME_BYTES(MAX_FRAME_BYTES),
     .SLAVE_ID(8'h01)
 ) u_modbus_frame(
     .clk(clk),
@@ -62,7 +64,7 @@ modbus_frame #(
 
 wire [15:0] reg_addr;
 wire [15:0] reg_read_data;
-wire reg_write_en;
+wire        reg_write_en;
 wire [15:0] reg_write_addr;
 wire [15:0] reg_write_data;
 
@@ -84,8 +86,8 @@ wire motor_update_done;
 wire signed [31:0] motor_current;
 wire signed [31:0] motor_speed;
 
-assign motor_enable=motor_ctrl[0];
-assign motor_reset=motor_ctrl[1];
+assign motor_enable = motor_ctrl[0];
+assign motor_reset  = motor_ctrl[1];
 
 motor_register u_motor_register(
     .clk(clk),
@@ -143,8 +145,8 @@ motor_model u_motor_model(
 );
 
 wire [7:0] response_byte;
-wire response_valid;
-wire tx_accept;
+wire       response_valid;
+wire       tx_accept;
 
 modbus_func #(
     .SLAVE_ID(8'h01),
@@ -172,8 +174,8 @@ wire tx_busy;
 wire tx_done;
 wire tx_start;
 
-assign tx_start=response_valid&&!tx_busy;
-assign tx_accept=tx_start;
+assign tx_start  = response_valid && !tx_busy;
+assign tx_accept = tx_start;
 
 intern_tx #(
     .CLK_FREQ(CLK_FREQ),

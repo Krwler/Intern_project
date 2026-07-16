@@ -1,25 +1,32 @@
 module modbus_frame #(
-    parameter integer FRAME_TIMEOUT = 50000,
+    parameter integer FRAME_TIMEOUT  = 50000,
+    parameter integer MAX_FRAME_BYTES = 64,
     parameter [7:0] SLAVE_ID = 8'h01
 )(
-    input  wire        clk,
-    input  wire        rst_n,
+    input  wire                              clk,
+    input  wire                              rst_n,
 
-    input  wire [7:0]  rx_data_i,
-    input  wire        rx_valid_i,
+    input  wire [7:0]                        rx_data_i,
+    input  wire                              rx_valid_i,
 
-    output reg [63:0]  frame_data_o,
-    output reg [7:0]   frame_len_o,
-    output reg         frame_done_o,
-    output reg         frame_busy_o,
-    output reg         crc_error_o,
-    output reg         address_error_o
+    output reg [(MAX_FRAME_BYTES*8)-1:0]     frame_data_o,
+    output reg [7:0]                         frame_len_o,
+    output reg                               frame_done_o,
+    output reg                               frame_busy_o,
+    output reg                               crc_error_o,
+    output reg                               address_error_o
 );
 
-reg [2:0]  byte_count;
+reg [7:0]  byte_count;
+reg [7:0]  expected_len;
+reg [7:0]  completed_len;
+reg [7:0]  function_code;
+
 reg [31:0] timeout_count;
+
 reg [15:0] crc_value;
 reg        crc_low_ok;
+
 reg [7:0]  first_byte;
 reg        frame_pending;
 
@@ -46,17 +53,23 @@ endfunction
 
 always @(posedge clk or negedge rst_n) begin
     if(!rst_n) begin
-        frame_data_o    <= 64'd0;
+        frame_data_o    <= {(MAX_FRAME_BYTES*8){1'b0}};
         frame_len_o     <= 8'd0;
         frame_done_o    <= 1'b0;
         frame_busy_o    <= 1'b0;
         crc_error_o     <= 1'b0;
         address_error_o <= 1'b0;
 
-        byte_count      <= 3'd0;
+        byte_count      <= 8'd0;
+        expected_len    <= 8'd0;
+        completed_len   <= 8'd0;
+        function_code   <= 8'd0;
+
         timeout_count   <= 32'd0;
+
         crc_value       <= 16'hFFFF;
         crc_low_ok      <= 1'b0;
+
         first_byte      <= 8'd0;
         frame_pending   <= 1'b0;
     end
@@ -67,7 +80,7 @@ always @(posedge clk or negedge rst_n) begin
 
         if(frame_pending) begin
             frame_done_o  <= 1'b1;
-            frame_len_o   <= 8'd8;
+            frame_len_o   <= completed_len;
             frame_pending <= 1'b0;
         end
 
@@ -75,55 +88,131 @@ always @(posedge clk or negedge rst_n) begin
             timeout_count <= 32'd0;
             frame_busy_o  <= 1'b1;
 
-            case(byte_count)
-                3'd0: frame_data_o[7:0]   <= rx_data_i;
-                3'd1: frame_data_o[15:8]  <= rx_data_i;
-                3'd2: frame_data_o[23:16] <= rx_data_i;
-                3'd3: frame_data_o[31:24] <= rx_data_i;
-                3'd4: frame_data_o[39:32] <= rx_data_i;
-                3'd5: frame_data_o[47:40] <= rx_data_i;
-                3'd6: frame_data_o[55:48] <= rx_data_i;
-                3'd7: frame_data_o[63:56] <= rx_data_i;
-                default: frame_data_o <= frame_data_o;
-            endcase
+            if(byte_count == 8'd0) begin
+                frame_data_o <= {
+                    {((MAX_FRAME_BYTES-1)*8){1'b0}},
+                    rx_data_i
+                };
 
-            if(byte_count == 3'd0) begin
-                first_byte <= rx_data_i;
-                crc_value  <= crc16_byte(16'hFFFF, rx_data_i);
-                byte_count <= 3'd1;
-            end
-            else if(byte_count <= 3'd5) begin
-                crc_value  <= crc16_byte(crc_value, rx_data_i);
-                byte_count <= byte_count + 3'd1;
-            end
-            else if(byte_count == 3'd6) begin
-                crc_low_ok <= (rx_data_i == crc_value[7:0]);
-                byte_count <= 3'd7;
+                frame_len_o   <= 8'd0;
+                first_byte    <= rx_data_i;
+                function_code <= 8'd0;
+                expected_len  <= 8'd0;
+
+                crc_value     <= crc16_byte(
+                    16'hFFFF,
+                    rx_data_i
+                );
+
+                crc_low_ok    <= 1'b0;
+                byte_count    <= 8'd1;
             end
             else begin
-                if(first_byte != SLAVE_ID) begin
-                    address_error_o <= 1'b1;
-                    frame_len_o     <= 8'd0;
+                frame_data_o[(byte_count*8) +: 8]
+                    <= rx_data_i;
+
+                if(byte_count == 8'd1) begin
+                    function_code <= rx_data_i;
+
+                    if(rx_data_i == 8'h10)
+                        expected_len <= 8'd0;
+                    else
+                        expected_len <= 8'd8;
+
+                    crc_value  <= crc16_byte(
+                        crc_value,
+                        rx_data_i
+                    );
+
+                    byte_count <= byte_count + 8'd1;
                 end
-                else if(!crc_low_ok ||
-                        (rx_data_i != crc_value[15:8])) begin
-                    crc_error_o <= 1'b1;
-                    frame_len_o <= 8'd0;
+                else if((function_code == 8'h10) &&
+                        (byte_count == 8'd6)) begin
+
+                    if((rx_data_i + 8'd9) >
+                       MAX_FRAME_BYTES) begin
+                        byte_count     <= 8'd0;
+                        expected_len   <= 8'd0;
+                        timeout_count  <= 32'd0;
+                        crc_value      <= 16'hFFFF;
+                        crc_low_ok     <= 1'b0;
+                        frame_busy_o   <= 1'b0;
+                        frame_len_o    <= 8'd0;
+                        frame_pending  <= 1'b0;
+                    end
+                    else begin
+                        expected_len <= rx_data_i + 8'd9;
+
+                        crc_value <= crc16_byte(
+                            crc_value,
+                            rx_data_i
+                        );
+
+                        byte_count <= byte_count + 8'd1;
+                    end
+                end
+                else if((expected_len != 8'd0) &&
+                        (byte_count ==
+                         expected_len - 8'd2)) begin
+
+                    crc_low_ok <=
+                        (rx_data_i == crc_value[7:0]);
+
+                    byte_count <= byte_count + 8'd1;
+                end
+                else if((expected_len != 8'd0) &&
+                        (byte_count ==
+                         expected_len - 8'd1)) begin
+
+                    if(first_byte != SLAVE_ID) begin
+                        address_error_o <= 1'b1;
+                        frame_len_o     <= 8'd0;
+                    end
+                    else if(!crc_low_ok ||
+                            (rx_data_i !=
+                             crc_value[15:8])) begin
+                        crc_error_o <= 1'b1;
+                        frame_len_o <= 8'd0;
+                    end
+                    else begin
+                        completed_len <= expected_len;
+                        frame_pending <= 1'b1;
+                    end
+
+                    byte_count     <= 8'd0;
+                    expected_len   <= 8'd0;
+                    timeout_count  <= 32'd0;
+                    crc_value      <= 16'hFFFF;
+                    crc_low_ok     <= 1'b0;
+                    frame_busy_o   <= 1'b0;
                 end
                 else begin
-                    frame_pending <= 1'b1;
-                end
+                    crc_value <= crc16_byte(
+                        crc_value,
+                        rx_data_i
+                    );
 
-                byte_count    <= 3'd0;
-                timeout_count <= 32'd0;
-                crc_value     <= 16'hFFFF;
-                crc_low_ok    <= 1'b0;
-                frame_busy_o  <= 1'b0;
+                    if(byte_count <
+                       MAX_FRAME_BYTES - 1) begin
+                        byte_count <= byte_count + 8'd1;
+                    end
+                    else begin
+                        byte_count     <= 8'd0;
+                        expected_len   <= 8'd0;
+                        timeout_count  <= 32'd0;
+                        crc_value      <= 16'hFFFF;
+                        crc_low_ok     <= 1'b0;
+                        frame_busy_o   <= 1'b0;
+                        frame_len_o    <= 8'd0;
+                        frame_pending  <= 1'b0;
+                    end
+                end
             end
         end
         else if(frame_busy_o) begin
             if(timeout_count >= FRAME_TIMEOUT - 1) begin
-                byte_count      <= 3'd0;
+                byte_count      <= 8'd0;
+                expected_len    <= 8'd0;
                 timeout_count   <= 32'd0;
                 crc_value       <= 16'hFFFF;
                 crc_low_ok      <= 1'b0;
