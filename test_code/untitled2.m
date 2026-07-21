@@ -59,7 +59,7 @@ heatmap1.YLabel = "Ki";
 heatmap1.Title = "PID Overshoot (%)";
 heatmap1.CellLabelFormat = "%.3f";
 
-overshootImage = fullfile(dataFolder, "week3_d2_overshoot_heatmap.png");
+overshootImage = fullfile(dataFolder, "week3_d2_overshoot_heatmap_2.png");
 exportgraphics(figure1, overshootImage, "Resolution", 300);
 
 figure2 = figure;
@@ -69,7 +69,7 @@ heatmap2.YLabel = "Ki";
 heatmap2.Title = "PID Settling Time (s)";
 heatmap2.CellLabelFormat = "%.3f";
 
-settlingImage = fullfile(dataFolder, "week3_d2_settling_time_heatmap.png");
+settlingImage = fullfile(dataFolder, "week3_d2_settling_time_heatmap_2.png");
 exportgraphics(figure2, settlingImage, "Resolution", 300);
 
 figure3 = figure;
@@ -79,7 +79,7 @@ heatmap3.YLabel = "Ki";
 heatmap3.Title = "PID Steady-State Error (rad/s)";
 heatmap3.CellLabelFormat = "%.4f";
 
-errorImage = fullfile(dataFolder, "week3_d2_steady_state_error_heatmap.png");
+errorImage = fullfile(dataFolder, "week3_d2_steady_state_error_heatmap_2.png");
 exportgraphics(figure3, errorImage, "Resolution", 300);
 
 validRows = ...
