@@ -1,0 +1,1113 @@
+import csv
+import statistics
+import time
+from pathlib import Path
+
+import serial
+
+
+PORT = "COM3"
+BAUDRATE = 1562500
+SLAVE_ID = 0x01
+
+RESPONSE_TIMEOUT_S = 0.08
+WRITE_TIMEOUT_S = 0.05
+
+CONTROL_FREQUENCY_HZ = 200.0
+CONTROL_PERIOD_S = 1.0 / CONTROL_FREQUENCY_HZ
+TEST_DURATION_S = 10.0
+TARGET_SPEED_RAD_S = 3.0
+
+KP = 2.0
+KI = 5.0
+KD = 0.0
+
+VOLTAGE_MIN_V = 0.0
+VOLTAGE_MAX_V = 12.0
+
+MOTOR_R = 2.0
+MOTOR_L = 0.01
+MOTOR_J = 0.01
+MOTOR_B = 0.1
+MOTOR_KT = 0.1
+MOTOR_KE = 0.1
+LOAD_TORQUE = 0.0
+DT_CYCLES = 250
+
+REG_CTRL = 0x0000
+REG_R = 0x0002
+REG_VA = 0x000E
+REG_SPEED = 0x0014
+REG_DT = 0x0016
+
+CSV_FILE = Path("w3d1_pid_speed_result.csv")
+
+
+class ModbusError(RuntimeError):
+    pass
+
+
+class ModbusRTU:
+    def __init__(self, port):
+        self.port = port
+
+    @staticmethod
+    def crc16(data):
+        crc = 0xFFFF
+
+        for byte in data:
+            crc ^= byte
+
+            for _ in range(8):
+                if crc & 0x0001:
+                    crc = (crc >> 1) ^ 0xA001
+                else:
+                    crc >>= 1
+
+        return crc & 0xFFFF
+
+    @classmethod
+    def add_crc(cls, frame):
+        crc = cls.crc16(frame)
+
+        return frame + bytes(
+            (
+                crc & 0xFF,
+                (crc >> 8) & 0xFF,
+            )
+        )
+
+    @classmethod
+    def check_crc(cls, frame):
+        if len(frame) < 5:
+            raise ModbusError("响应帧长度不足")
+
+        received_crc = (
+            frame[-2]
+            | (frame[-1] << 8)
+        )
+
+        calculated_crc = cls.crc16(
+            frame[:-2]
+        )
+
+        if received_crc != calculated_crc:
+            raise ModbusError(
+                f"CRC错误：收到0x{received_crc:04X}，"
+                f"计算值0x{calculated_crc:04X}"
+            )
+
+    def read_response(self, expected_length):
+        header = self.port.read(3)
+
+        if len(header) < 3:
+            return bytes(header)
+
+        if header[1] & 0x80:
+            exception_tail = self.port.read(2)
+            return bytes(
+                header + exception_tail
+            )
+
+        remaining_length = (
+            expected_length - 3
+        )
+
+        remaining_data = self.port.read(
+            remaining_length
+        )
+
+        return bytes(
+            header + remaining_data
+        )
+
+    def exchange(
+        self,
+        request,
+        expected_length,
+    ):
+        try:
+            written = self.port.write(
+                request
+            )
+
+            if written != len(request):
+                raise ModbusError(
+                    f"串口发送长度错误："
+                    f"发送{written}字节，"
+                    f"期望{len(request)}字节"
+                )
+
+            response = self.read_response(
+                expected_length
+            )
+
+            if (
+                len(response) == 5
+                and response[1] & 0x80
+            ):
+                self.check_crc(response)
+
+                raise ModbusError(
+                    f"Modbus异常："
+                    f"功能码0x{response[1]:02X}，"
+                    f"异常码0x{response[2]:02X}"
+                )
+
+            if len(response) != expected_length:
+                raise ModbusError(
+                    f"响应超时："
+                    f"期望{expected_length}字节，"
+                    f"实际收到{len(response)}字节，"
+                    f"数据="
+                    f"{response.hex(' ').upper()}"
+                )
+
+            self.check_crc(response)
+
+            if response[0] != SLAVE_ID:
+                raise ModbusError(
+                    f"从机地址错误："
+                    f"收到0x{response[0]:02X}"
+                )
+
+            return response
+
+        except (
+            serial.SerialException,
+            ModbusError,
+        ):
+            if self.port.is_open:
+                self.port.reset_input_buffer()
+
+            raise
+
+    def read_registers(
+        self,
+        start_address,
+        count,
+    ):
+        if count < 1 or count > 125:
+            raise ValueError(
+                "FC03读取数量必须为1到125"
+            )
+
+        body = bytes(
+            (
+                SLAVE_ID,
+                0x03,
+                (start_address >> 8) & 0xFF,
+                start_address & 0xFF,
+                (count >> 8) & 0xFF,
+                count & 0xFF,
+            )
+        )
+
+        request = self.add_crc(body)
+
+        response = self.exchange(
+            request,
+            5 + count * 2,
+        )
+
+        if response[1] != 0x03:
+            raise ModbusError(
+                f"FC03功能码错误："
+                f"收到0x{response[1]:02X}"
+            )
+
+        expected_byte_count = (
+            count * 2
+        )
+
+        if (
+            response[2]
+            != expected_byte_count
+        ):
+            raise ModbusError(
+                f"FC03数据长度错误："
+                f"收到{response[2]}字节，"
+                f"期望{expected_byte_count}字节"
+            )
+
+        values = []
+
+        for index in range(count):
+            offset = 3 + index * 2
+
+            value = (
+                (response[offset] << 8)
+                | response[offset + 1]
+            )
+
+            values.append(value)
+
+        return values
+
+    def write_register(
+        self,
+        address,
+        value,
+    ):
+        value &= 0xFFFF
+
+        body = bytes(
+            (
+                SLAVE_ID,
+                0x06,
+                (address >> 8) & 0xFF,
+                address & 0xFF,
+                (value >> 8) & 0xFF,
+                value & 0xFF,
+            )
+        )
+
+        request = self.add_crc(body)
+        response = self.exchange(
+            request,
+            8,
+        )
+
+        if response[1] != 0x06:
+            raise ModbusError(
+                f"FC06功能码错误："
+                f"收到0x{response[1]:02X}"
+            )
+
+        if response[:6] != request[:6]:
+            raise ModbusError(
+                "FC06响应内容错误"
+            )
+
+    def write_registers(
+        self,
+        start_address,
+        values,
+    ):
+        count = len(values)
+
+        if count < 1 or count > 123:
+            raise ValueError(
+                "FC16写入数量必须为1到123"
+            )
+
+        data = bytearray()
+
+        for value in values:
+            value &= 0xFFFF
+
+            data.extend(
+                (
+                    (value >> 8) & 0xFF,
+                    value & 0xFF,
+                )
+            )
+
+        body = bytes(
+            (
+                SLAVE_ID,
+                0x10,
+                (start_address >> 8) & 0xFF,
+                start_address & 0xFF,
+                (count >> 8) & 0xFF,
+                count & 0xFF,
+                len(data),
+            )
+        ) + bytes(data)
+
+        request = self.add_crc(body)
+
+        response = self.exchange(
+            request,
+            8,
+        )
+
+        if response[1] != 0x10:
+            raise ModbusError(
+                f"FC16功能码错误："
+                f"收到0x{response[1]:02X}"
+            )
+
+        returned_address = (
+            (response[2] << 8)
+            | response[3]
+        )
+
+        returned_count = (
+            (response[4] << 8)
+            | response[5]
+        )
+
+        if (
+            returned_address
+            != start_address
+        ):
+            raise ModbusError(
+                f"FC16起始地址错误："
+                f"收到0x{returned_address:04X}，"
+                f"期望0x{start_address:04X}"
+            )
+
+        if returned_count != count:
+            raise ModbusError(
+                f"FC16寄存器数量错误："
+                f"收到{returned_count}，"
+                f"期望{count}"
+            )
+
+
+class PIDController:
+    def __init__(
+        self,
+        kp,
+        ki,
+        kd,
+        output_min,
+        output_max,
+    ):
+        self.kp = kp
+        self.ki = ki
+        self.kd = kd
+
+        self.output_min = output_min
+        self.output_max = output_max
+
+        self.integral = 0.0
+        self.previous_error = None
+
+    def update(
+        self,
+        target,
+        actual,
+        dt,
+    ):
+        if dt <= 0.0:
+            dt = CONTROL_PERIOD_S
+
+        error = target - actual
+        self.integral += error * dt
+
+        if self.ki != 0.0:
+            integral_limit = (
+                max(
+                    abs(self.output_min),
+                    abs(self.output_max),
+                )
+                / abs(self.ki)
+            )
+
+            self.integral = max(
+                -integral_limit,
+                min(
+                    integral_limit,
+                    self.integral,
+                ),
+            )
+
+        if self.previous_error is None:
+            derivative = 0.0
+        else:
+            derivative = (
+                error
+                - self.previous_error
+            ) / dt
+
+        p_term = self.kp * error
+        i_term = self.ki * self.integral
+        d_term = self.kd * derivative
+
+        output = (
+            p_term
+            + i_term
+            + d_term
+        )
+
+        output = max(
+            self.output_min,
+            min(
+                self.output_max,
+                output,
+            ),
+        )
+
+        self.previous_error = error
+
+        return (
+            output,
+            error,
+            p_term,
+            i_term,
+            d_term,
+        )
+
+
+def float_to_q16_16_words(value):
+    raw = int(
+        round(value * 65536.0)
+    )
+
+    if (
+        raw < -0x80000000
+        or raw > 0x7FFFFFFF
+    ):
+        raise ValueError(
+            f"{value}超出Q16.16范围"
+        )
+
+    raw &= 0xFFFFFFFF
+
+    return [
+        (raw >> 16) & 0xFFFF,
+        raw & 0xFFFF,
+    ]
+
+
+def q16_16_words_to_float(
+    high_word,
+    low_word,
+):
+    raw = (
+        ((high_word & 0xFFFF) << 16)
+        | (low_word & 0xFFFF)
+    )
+
+    if raw & 0x80000000:
+        raw -= 0x100000000
+
+    return raw / 65536.0
+
+
+def read_q16_16(
+    modbus,
+    address,
+):
+    words = modbus.read_registers(
+        address,
+        2,
+    )
+
+    return q16_16_words_to_float(
+        words[0],
+        words[1],
+    )
+
+
+def write_q16_16(
+    modbus,
+    address,
+    value,
+):
+    modbus.write_registers(
+        address,
+        float_to_q16_16_words(value),
+    )
+
+
+def reset_motor(modbus):
+    modbus.write_register(
+        REG_CTRL,
+        0x0000,
+    )
+
+    modbus.write_register(
+        REG_CTRL,
+        0x0002,
+    )
+
+    time.sleep(0.02)
+
+    modbus.write_register(
+        REG_CTRL,
+        0x0000,
+    )
+
+
+def write_motor_parameters(modbus):
+    parameter_values = (
+        MOTOR_R,
+        MOTOR_L,
+        MOTOR_J,
+        MOTOR_B,
+        MOTOR_KT,
+        MOTOR_KE,
+        0.0,
+        LOAD_TORQUE,
+    )
+
+    register_values = []
+
+    for value in parameter_values:
+        register_values.extend(
+            float_to_q16_16_words(value)
+        )
+
+    modbus.write_registers(
+        REG_R,
+        register_values,
+    )
+
+    modbus.write_register(
+        REG_DT,
+        DT_CYCLES,
+    )
+
+
+def initialize_motor(modbus):
+    reset_motor(modbus)
+
+    write_motor_parameters(modbus)
+
+    write_q16_16(
+        modbus,
+        REG_VA,
+        0.0,
+    )
+
+    modbus.write_register(
+        REG_CTRL,
+        0x0001,
+    )
+
+    time.sleep(0.02)
+
+
+def wait_until(target_time):
+    while True:
+        remaining = (
+            target_time
+            - time.perf_counter()
+        )
+
+        if remaining <= 0.0:
+            return
+
+        if remaining > 0.002:
+            time.sleep(
+                remaining - 0.001
+            )
+
+        elif remaining > 0.0003:
+            time.sleep(0)
+
+
+def save_csv(records):
+    if not records:
+        return
+
+    fieldnames = [
+        "sample",
+        "time_s",
+        "target_speed_rad_s",
+        "speed_rad_s",
+        "error_rad_s",
+        "applied_voltage_v",
+        "written_voltage_v",
+        "p_term_v",
+        "i_term_v",
+        "d_term_v",
+        "dt_s",
+        "actual_frequency_hz",
+        "fc03_time_s",
+        "pid_time_s",
+        "fc16_time_s",
+        "communication_time_s",
+        "cycle_time_s",
+        "deadline_lag_s",
+        "cycle_overrun",
+        "skipped_periods",
+    ]
+
+    with CSV_FILE.open(
+        "w",
+        newline="",
+        encoding="utf-8-sig",
+    ) as file:
+        writer = csv.DictWriter(
+            file,
+            fieldnames=fieldnames,
+        )
+
+        writer.writeheader()
+        writer.writerows(records)
+
+
+def run_pid_control(
+    modbus,
+    records,
+):
+    controller = PIDController(
+        kp=KP,
+        ki=KI,
+        kd=KD,
+        output_min=VOLTAGE_MIN_V,
+        output_max=VOLTAGE_MAX_V,
+    )
+
+    start_time = time.perf_counter()
+    previous_cycle_start = start_time
+    next_deadline = start_time
+    next_print_time = 0.0
+
+    sample_index = 0
+    total_skipped_periods = 0
+    applied_voltage_v = 0.0
+
+    while True:
+        wait_until(next_deadline)
+
+        scheduled_time = next_deadline
+        cycle_start = time.perf_counter()
+        elapsed_s = cycle_start - start_time
+
+        if elapsed_s >= TEST_DURATION_S:
+            break
+
+        if sample_index == 0:
+            dt_s = CONTROL_PERIOD_S
+        else:
+            dt_s = (
+                cycle_start
+                - previous_cycle_start
+            )
+
+        previous_cycle_start = cycle_start
+
+        deadline_lag_s = max(
+            0.0,
+            cycle_start - scheduled_time,
+        )
+
+        fc03_start = time.perf_counter()
+
+        speed_rad_s = read_q16_16(
+            modbus,
+            REG_SPEED,
+        )
+
+        fc03_end = time.perf_counter()
+
+        fc03_time_s = (
+            fc03_end - fc03_start
+        )
+
+        pid_start = time.perf_counter()
+
+        (
+            written_voltage_v,
+            error_rad_s,
+            p_term_v,
+            i_term_v,
+            d_term_v,
+        ) = controller.update(
+            target=TARGET_SPEED_RAD_S,
+            actual=speed_rad_s,
+            dt=dt_s,
+        )
+
+        pid_end = time.perf_counter()
+
+        pid_time_s = (
+            pid_end - pid_start
+        )
+
+        fc16_start = time.perf_counter()
+
+        write_q16_16(
+            modbus,
+            REG_VA,
+            written_voltage_v,
+        )
+
+        fc16_end = time.perf_counter()
+
+        fc16_time_s = (
+            fc16_end - fc16_start
+        )
+
+        cycle_end = time.perf_counter()
+
+        cycle_time_s = (
+            cycle_end - cycle_start
+        )
+
+        communication_time_s = (
+            fc03_time_s
+            + fc16_time_s
+        )
+
+        if dt_s > 0.0:
+            actual_frequency_hz = (
+                1.0 / dt_s
+            )
+        else:
+            actual_frequency_hz = 0.0
+
+        cycle_overrun = int(
+            cycle_time_s
+            > CONTROL_PERIOD_S
+        )
+
+        next_deadline = (
+            scheduled_time
+            + CONTROL_PERIOD_S
+        )
+
+        skipped_periods = 0
+
+        if next_deadline <= cycle_end:
+            skipped_periods = int(
+                (
+                    cycle_end
+                    - next_deadline
+                )
+                / CONTROL_PERIOD_S
+            ) + 1
+
+            next_deadline = cycle_end
+
+        total_skipped_periods += (
+            skipped_periods
+        )
+
+        records.append(
+            {
+                "sample": sample_index,
+                "time_s": elapsed_s,
+                "target_speed_rad_s":
+                    TARGET_SPEED_RAD_S,
+                "speed_rad_s":
+                    speed_rad_s,
+                "error_rad_s":
+                    error_rad_s,
+                "applied_voltage_v":
+                    applied_voltage_v,
+                "written_voltage_v":
+                    written_voltage_v,
+                "p_term_v":
+                    p_term_v,
+                "i_term_v":
+                    i_term_v,
+                "d_term_v":
+                    d_term_v,
+                "dt_s":
+                    dt_s,
+                "actual_frequency_hz":
+                    actual_frequency_hz,
+                "fc03_time_s":
+                    fc03_time_s,
+                "pid_time_s":
+                    pid_time_s,
+                "fc16_time_s":
+                    fc16_time_s,
+                "communication_time_s":
+                    communication_time_s,
+                "cycle_time_s":
+                    cycle_time_s,
+                "deadline_lag_s":
+                    deadline_lag_s,
+                "cycle_overrun":
+                    cycle_overrun,
+                "skipped_periods":
+                    skipped_periods,
+            }
+        )
+
+        if elapsed_s >= next_print_time:
+            print(
+                f"t={elapsed_s:7.3f} s  "
+                f"speed={speed_rad_s:7.3f} rad/s  "
+                f"error={error_rad_s:7.3f} rad/s  "
+                f"VA={applied_voltage_v:6.3f} V  "
+                f"VA_write={written_voltage_v:6.3f} V  "
+                f"FC03={fc03_time_s * 1000.0:7.3f} ms  "
+                f"FC16={fc16_time_s * 1000.0:7.3f} ms  "
+                f"cycle={cycle_time_s * 1000.0:7.3f} ms  "
+                f"freq={actual_frequency_hz:7.2f} Hz  "
+                f"skip={skipped_periods}"
+            )
+
+            next_print_time += 1.0
+
+        applied_voltage_v = (
+            written_voltage_v
+        )
+
+        sample_index += 1
+
+    return total_skipped_periods
+
+
+def print_result(
+    records,
+    total_skipped_periods,
+):
+    if not records:
+        return
+
+    if len(records) >= 2:
+        total_sample_time = (
+            records[-1]["time_s"]
+            - records[0]["time_s"]
+        )
+
+        if total_sample_time > 0.0:
+            actual_frequency_hz = (
+                (len(records) - 1)
+                / total_sample_time
+            )
+        else:
+            actual_frequency_hz = 0.0
+    else:
+        actual_frequency_hz = 0.0
+
+    fc03_times = [
+        row["fc03_time_s"]
+        for row in records
+    ]
+
+    fc16_times = [
+        row["fc16_time_s"]
+        for row in records
+    ]
+
+    pid_times = [
+        row["pid_time_s"]
+        for row in records
+    ]
+
+    communication_times = [
+        row["communication_time_s"]
+        for row in records
+    ]
+
+    cycle_times = [
+        row["cycle_time_s"]
+        for row in records
+    ]
+
+    overrun_count = sum(
+        row["cycle_overrun"]
+        for row in records
+    )
+
+    final_speed = (
+        records[-1]["speed_rad_s"]
+    )
+
+    final_error = (
+        records[-1]["error_rad_s"]
+    )
+
+    final_voltage = (
+        records[-1]["written_voltage_v"]
+    )
+
+    print()
+
+    print(
+        f"采样数量："
+        f"{len(records)}"
+    )
+
+    print(
+        f"最终转速："
+        f"{final_speed:.6f} rad/s"
+    )
+
+    print(
+        f"最终误差："
+        f"{final_error:.6f} rad/s"
+    )
+
+    print(
+        f"最终控制电压："
+        f"{final_voltage:.6f} V"
+    )
+
+    print(
+        f"实际平均控制频率："
+        f"{actual_frequency_hz:.2f} Hz"
+    )
+
+    print(
+        f"FC03平均读取耗时："
+        f"{statistics.mean(fc03_times) * 1000.0:.3f} ms"
+    )
+
+    print(
+        f"FC03最大读取耗时："
+        f"{max(fc03_times) * 1000.0:.3f} ms"
+    )
+
+    print(
+        f"FC16平均写入耗时："
+        f"{statistics.mean(fc16_times) * 1000.0:.3f} ms"
+    )
+
+    print(
+        f"FC16最大写入耗时："
+        f"{max(fc16_times) * 1000.0:.3f} ms"
+    )
+
+    print(
+        f"通信平均耗时："
+        f"{statistics.mean(communication_times) * 1000.0:.3f} ms"
+    )
+
+    print(
+        f"PID平均计算耗时："
+        f"{statistics.mean(pid_times) * 1000.0:.6f} ms"
+    )
+
+    print(
+        f"平均完整循环耗时："
+        f"{statistics.mean(cycle_times) * 1000.0:.3f} ms"
+    )
+
+    print(
+        f"最大完整循环耗时："
+        f"{max(cycle_times) * 1000.0:.3f} ms"
+    )
+
+    print(
+        f"超出5 ms的循环数量："
+        f"{overrun_count}"
+    )
+
+    print(
+        f"累计错过的5 ms周期："
+        f"{total_skipped_periods}"
+    )
+
+    print(
+        f"CSV文件："
+        f"{CSV_FILE.resolve()}"
+    )
+
+
+def main():
+    port = None
+    modbus = None
+    records = []
+    total_skipped_periods = 0
+
+    try:
+        port = serial.Serial(
+            port=PORT,
+            baudrate=BAUDRATE,
+            bytesize=serial.EIGHTBITS,
+            parity=serial.PARITY_NONE,
+            stopbits=serial.STOPBITS_ONE,
+            timeout=RESPONSE_TIMEOUT_S,
+            write_timeout=WRITE_TIMEOUT_S,
+            xonxoff=False,
+            rtscts=False,
+            dsrdtr=False,
+        )
+
+        time.sleep(0.1)
+
+        port.reset_input_buffer()
+        port.reset_output_buffer()
+
+        modbus = ModbusRTU(port)
+
+        initialize_motor(modbus)
+
+        print(
+            "W3D1 PC PID Speed Control "
+            "with FC03 and FC16"
+        )
+
+        print(
+            f"Port: {PORT}, "
+            f"Baud: {BAUDRATE}"
+        )
+
+        print(
+            f"Target speed: "
+            f"{TARGET_SPEED_RAD_S:.3f} rad/s"
+        )
+
+        print(
+            f"Requested frequency: "
+            f"{CONTROL_FREQUENCY_HZ:.1f} Hz"
+        )
+
+        print(
+            f"Requested period: "
+            f"{CONTROL_PERIOD_S * 1000.0:.3f} ms"
+        )
+
+        print(
+            f"Kp={KP}, "
+            f"Ki={KI}, "
+            f"Kd={KD}"
+        )
+
+        print()
+
+        total_skipped_periods = (
+            run_pid_control(
+                modbus,
+                records,
+            )
+        )
+
+    except KeyboardInterrupt:
+        print("\n测试已中止")
+
+    except (
+        serial.SerialException,
+        ModbusError,
+        ValueError,
+    ) as error:
+        print(
+            f"\n运行失败：{error}"
+        )
+
+        if (
+            port is not None
+            and port.is_open
+        ):
+            port.reset_input_buffer()
+
+    finally:
+        if (
+            modbus is not None
+            and port is not None
+            and port.is_open
+        ):
+            try:
+                write_q16_16(
+                    modbus,
+                    REG_VA,
+                    0.0,
+                )
+
+                modbus.write_register(
+                    REG_CTRL,
+                    0x0000,
+                )
+
+            except Exception as error:
+                print(
+                    f"停止电机失败：{error}"
+                )
+
+        if (
+            port is not None
+            and port.is_open
+        ):
+            port.close()
+
+        save_csv(records)
+
+        print_result(
+            records,
+            total_skipped_periods,
+        )
+
+
+if __name__ == "__main__":
+    main()

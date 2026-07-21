@@ -30,15 +30,39 @@ reg [7:0]  rx_buffer;
 
 reg rx_meta;
 reg rx_sync;
+reg rx_sync_d;
+
+reg sample_a;
+reg sample_b;
+
+wire rx_falling_edge;
+
+assign rx_falling_edge =
+    rx_sync_d &&
+    !rx_sync;
+
+function majority3;
+    input sample_1;
+    input sample_2;
+    input sample_3;
+begin
+    majority3 =
+        (sample_1 & sample_2) |
+        (sample_1 & sample_3) |
+        (sample_2 & sample_3);
+end
+endfunction
 
 always @(posedge clk or negedge rst_n) begin
     if(!rst_n) begin
-        rx_meta <= 1'b1;
-        rx_sync <= 1'b1;
+        rx_meta   <= 1'b1;
+        rx_sync   <= 1'b1;
+        rx_sync_d <= 1'b1;
     end
     else begin
-        rx_meta <= uart_rx_i;
-        rx_sync <= rx_meta;
+        rx_meta   <= uart_rx_i;
+        rx_sync   <= rx_meta;
+        rx_sync_d <= rx_sync;
     end
 end
 
@@ -52,6 +76,8 @@ always @(posedge clk or negedge rst_n) begin
         rx_valid_o    <= 1'b0;
         rx_busy_o     <= 1'b0;
         frame_error_o <= 1'b0;
+        sample_a      <= 1'b1;
+        sample_b      <= 1'b1;
     end
     else begin
         rx_valid_o    <= 1'b0;
@@ -63,8 +89,10 @@ always @(posedge clk or negedge rst_n) begin
                 clk_count <= 16'd0;
                 bit_index <= 3'd0;
                 rx_busy_o <= 1'b0;
+                sample_a  <= 1'b1;
+                sample_b  <= 1'b1;
 
-                if(rx_sync == 1'b0) begin
+                if(rx_falling_edge) begin
                     rx_busy_o <= 1'b1;
                     state     <= RX_START;
                 end
@@ -73,49 +101,129 @@ always @(posedge clk or negedge rst_n) begin
             RX_START: begin
                 rx_busy_o <= 1'b1;
 
-                if(clk_count == HALF_CLKS - 1) begin
+                if(
+                    clk_count ==
+                    HALF_CLKS - 2
+                ) begin
+                    sample_a <= rx_sync;
+                    clk_count <=
+                        clk_count + 1'b1;
+                end
+                else if(
+                    clk_count ==
+                    HALF_CLKS - 1
+                ) begin
+                    sample_b <= rx_sync;
+                    clk_count <=
+                        clk_count + 1'b1;
+                end
+                else if(
+                    clk_count ==
+                    HALF_CLKS
+                ) begin
                     clk_count <= 16'd0;
 
-                    if(rx_sync == 1'b0)
+                    if(
+                        majority3(
+                            sample_a,
+                            sample_b,
+                            rx_sync
+                        ) == 1'b0
+                    ) begin
                         state <= RX_DATA;
-                    else
-                        state <= RX_IDLE;
+                    end
+                    else begin
+                        rx_busy_o <= 1'b0;
+                        state     <= RX_IDLE;
+                    end
                 end
                 else begin
-                    clk_count <= clk_count + 1'b1;
+                    clk_count <=
+                        clk_count + 1'b1;
                 end
             end
 
             RX_DATA: begin
                 rx_busy_o <= 1'b1;
 
-                if(clk_count == CLKS_PER_BIT - 1) begin
+                if(
+                    clk_count ==
+                    CLKS_PER_BIT - 3
+                ) begin
+                    sample_a <= rx_sync;
+                    clk_count <=
+                        clk_count + 1'b1;
+                end
+                else if(
+                    clk_count ==
+                    CLKS_PER_BIT - 2
+                ) begin
+                    sample_b <= rx_sync;
+                    clk_count <=
+                        clk_count + 1'b1;
+                end
+                else if(
+                    clk_count ==
+                    CLKS_PER_BIT - 1
+                ) begin
                     clk_count <= 16'd0;
 
-                    rx_buffer[bit_index] <= rx_sync;
+                    rx_buffer[bit_index] <=
+                        majority3(
+                            sample_a,
+                            sample_b,
+                            rx_sync
+                        );
 
                     if(bit_index == 3'd7) begin
                         bit_index <= 3'd0;
                         state     <= RX_STOP;
                     end
                     else begin
-                        bit_index <= bit_index + 1'b1;
+                        bit_index <=
+                            bit_index + 1'b1;
                     end
                 end
                 else begin
-                    clk_count <= clk_count + 1'b1;
+                    clk_count <=
+                        clk_count + 1'b1;
                 end
             end
 
             RX_STOP: begin
                 rx_busy_o <= 1'b1;
 
-                if(clk_count == CLKS_PER_BIT - 1) begin
+                if(
+                    clk_count ==
+                    CLKS_PER_BIT - 3
+                ) begin
+                    sample_a <= rx_sync;
+                    clk_count <=
+                        clk_count + 1'b1;
+                end
+                else if(
+                    clk_count ==
+                    CLKS_PER_BIT - 2
+                ) begin
+                    sample_b <= rx_sync;
+                    clk_count <=
+                        clk_count + 1'b1;
+                end
+                else if(
+                    clk_count ==
+                    CLKS_PER_BIT - 1
+                ) begin
                     clk_count <= 16'd0;
                     rx_busy_o <= 1'b0;
                     state     <= RX_IDLE;
 
-                    if(rx_sync == 1'b1) begin
+                    if(
+                        majority3(
+                            sample_a,
+                            sample_b,
+                            rx_sync
+                        ) == 1'b1
+                    ) begin
                         rx_data_o  <= rx_buffer;
                         rx_valid_o <= 1'b1;
                     end
@@ -124,13 +232,18 @@ always @(posedge clk or negedge rst_n) begin
                     end
                 end
                 else begin
-                    clk_count <= clk_count + 1'b1;
+                    clk_count <=
+                        clk_count + 1'b1;
                 end
             end
 
             default: begin
-                state     <= RX_IDLE;
-                rx_busy_o <= 1'b0;
+                state         <= RX_IDLE;
+                clk_count     <= 16'd0;
+                bit_index     <= 3'd0;
+                rx_busy_o     <= 1'b0;
+                rx_valid_o    <= 1'b0;
+                frame_error_o <= 1'b0;
             end
 
         endcase
