@@ -45,8 +45,8 @@ always @(posedge clk or negedge rst_n) begin
     end
 end
 
-assign LED_Out[0] = (tx_pulse_count != 8'd0);//build_counter[23];
-assign LED_Out[1] = response_valid_i;//clk;
+assign LED_Out[0] = build_counter[23];
+assign LED_Out[1] = clk;
 assign LED_Out[2] = (rx_pulse_count != 8'd0);
 assign LED_Out[3] = (frame_pulse_count != 8'd0);
 assign LED_Out[4] = response_valid_i;
