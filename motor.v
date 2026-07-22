@@ -33,6 +33,7 @@ localparam [3:0] DIV_SPD_RUN  = 4'd12;
 localparam [3:0] UPDATE_STATE = 4'd13;
 
 localparam [31:0] STEP_DIVISOR = 32'd100000;
+localparam signed [31:0] CURRENT_LIMIT_Q16 = 32'sd6554;
 
 reg [3:0] state;
 
@@ -95,6 +96,18 @@ function signed [31:0] sat32;
             sat32 = 32'sh80000000;
         else
             sat32 = value_i[31:0];
+    end
+endfunction
+
+function signed [31:0] limit_current;
+    input signed [31:0] value_i;
+    begin
+        if(value_i > CURRENT_LIMIT_Q16)
+            limit_current = CURRENT_LIMIT_Q16;
+        else if(value_i < -CURRENT_LIMIT_Q16)
+            limit_current = -CURRENT_LIMIT_Q16;
+        else
+            limit_current = value_i;
     end
 endfunction
 
@@ -419,9 +432,11 @@ always @(posedge clk or negedge rst_n) begin
             end
 
             UPDATE_STATE: begin
-                current_o <= sat32(
-                    {{32{current_latched[31]}}, current_latched}
-                    + current_delta
+                current_o <= limit_current(
+                    sat32(
+                        {{32{current_latched[31]}}, current_latched}
+                        + current_delta
+                    )
                 );
 
                 speed_o <= sat32(

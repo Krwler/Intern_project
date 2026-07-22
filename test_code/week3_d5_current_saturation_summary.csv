@@ -1,0 +1,2 @@
+﻿scenario,current_limit_enabled,current_limit_a,kp,ki,target_speed_rad_s,load_torque_nm,rise_time_s,overshoot_percent,settling_band_rad_s,settling_time_s,steady_state_speed_rad_s,steady_state_error_rad_s,steady_state_speed_std_rad_s,peak_speed_rad_s,peak_abs_current_a,current_saturation_count,current_saturation_duration_s,peak_voltage_v,actual_frequency_hz,sample_count
+current_limit,1,0.1,1.0,8.0,3.5,0.0,0.5751923000025272,0.0,0.07,1.3217131000019435,3.5,0.0,0.0,3.5,0.100006103515625,116,0.467270400000416,8.835801362697726,249.46076864321284,2495
